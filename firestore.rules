@@ -64,8 +64,8 @@ service cloud.firestore {
     match /settings/{id} {
       allow read: if active();
       allow write: if admin();
-      // finalizing: the Player of the Month race updates, and the Game Coordinator role ends
-      allow write: if id == 'standings' && lead();
+      // finalizing: the Player of the Month race updates (and crowns the winner), and the Game Coordinator role ends
+      allow write: if (id == 'standings' || id == 'potm') && lead();
       allow delete: if id == 'gc' && lead();
     }
 

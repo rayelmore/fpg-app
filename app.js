@@ -522,7 +522,7 @@ function potmCard(){
   const mon = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month:'short' });
   const poy = p.poy?.month ? new Date(p.poy.month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long', year:'numeric' }) : '';
   return card(`${p.year} Players of the Month`, `<div class="muted small" style="margin-top:-6px">Each winner plays in the Player of the Year tournament${poy ? ` (${poy})` : ''}.</div>
-    <div class="list">${p.winners.map(w => `<div class="li"><span class="small muted" style="min-width:34px">${mon(w.month)}</span><div class="name">${esc(w.pid ? nameOf(w.pid) : w.name)}</div><span class="up">+${w.over}</span></div>`).join('')}</div>`, 'potm');
+    <div class="list">${p.winners.map(w => `<div class="li"><span class="small muted" style="min-width:34px">${mon(w.month)}</span><div class="name">${esc(w.pid ? nameOf(w.pid) : w.name)}</div><span class="${w.over >= 0 ? 'up' : 'down'}">${w.over > 0 ? '+' : ''}${w.over}</span></div>`).join('')}</div>`, 'potm');
 }
 function teesCard(){
   const reg = sortedCourses().filter(c => c.regular); if (!reg.length || !S.me) return '';
@@ -1044,6 +1044,22 @@ async function finalizeRound(date){
   const H = { ...S.hist, [date]:{ date, players, final:true } };
   Object.values(H).filter(h => h.date.startsWith(month) && h.final).forEach(h => (h.players||[]).filter(x => !x.guest && x.pid && x.diff != null).forEach(x => { rows[x.pid] = rows[x.pid] || { pid:x.pid, over:0, rounds:0 }; rows[x.pid].over += x.diff; rows[x.pid].rounds++; }));
   b.set(doc(fs, 'settings/standings'), clean({ month, base, rows:Object.values(rows), by, at }));
+  // Player of the Month: crowned when the month's last scheduled round is finalized,
+  // or (if that was missed) when the first round of the next month is finalized
+  const crown = (m, list) => { const el = list.filter(x => x.rounds >= 3); if (!el.length) return null;
+    const top = Math.max(...el.map(x => x.over)); return { month:m, pids:el.filter(x => x.over === top).map(x => x.pid), over:top }; };
+  const lastOfMonth = !Object.keys(S.rounds).some(d => d > date && d.startsWith(month));
+  const wins = [];
+  if (S.standings?.month && S.standings.month < month) wins.push(crown(S.standings.month, S.standings.rows || []));
+  if (lastOfMonth) wins.push(crown(month, Object.values(rows)));
+  const P0 = S.potm || { year:+month.slice(0,4), winners:[] };
+  let potm = { ...P0, winners:[...(P0.winners || [])] };
+  wins.filter(Boolean).forEach(w => { const yr = +w.month.slice(0,4);
+    if (yr > (potm.year || 0)) potm = { year:yr, poy:{ month:`${yr+1}-01`, label:'Player of the Year tournament' }, winners:[] };
+    potm.winners = potm.winners.filter(x => x.month !== w.month);
+    w.pids.forEach(pid => potm.winners.push({ month:w.month, pid, over:w.over })); });
+  potm.winners.sort((a,b) => a.month.localeCompare(b.month));
+  if (wins.some(Boolean)) b.set(doc(fs, 'settings/potm'), clean({ ...potm, by, at }));
   b.set(doc(fs, 'rounds/'+date), { status:'final', finalBy:by, finalAt:at }, { merge:true });
   if (S.gc?.pid) b.delete(doc(fs, 'settings/gc'));
   await b.commit();
