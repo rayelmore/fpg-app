@@ -334,6 +334,7 @@ V.admin = () => {
     ${isAdmin() ? tile('#import','Import data','Members and courses') : ''}
     ${isAdmin() ? tile('#history','Change history','Every leader save') : ''}
   </div>
+  ${practiceCard()}
   <section class="card"><h2>Leaders</h2>${Object.values(S.users).filter(u => ['admin','leader'].includes(u.role)).map(u => `<div>${esc(shortName(S.members[u.pid]) || u.name || u.email)} · <span class="muted">${roleName(u.role)}</span></div>`).join('') || '<p class="muted">None yet.</p>'}
     ${S.gc?.pid ? `<div style="margin-top:6px">${esc(shortName(S.members[S.gc.pid]))} · <span class="muted">Game Coordinator (${esc(S.gc.label||'')})</span></div>` : ''}</section></main>`;
 };
@@ -415,13 +416,14 @@ const dow = date => new Date(date + 'T12:00:00Z').getUTCDay();
 const defaultDeadline = date => etMs(addDays(date, -((dow(date) + 3) % 7 || 7)), 12, 0);   // the Thursday before, 12:00 PM
 const defaultPayBy = date => etMs(addDays(date, -((dow(date) + 2) % 7 || 7)), 15, 0);      // the Friday before, 3:00 PM
 const todayET = () => new Intl.DateTimeFormat('en-CA', { timeZone:TZ }).format(new Date());
-const fmtDay = (date, o = { weekday:'short', month:'short', day:'numeric' }) => new Date(date + 'T12:00:00').toLocaleDateString('en-US', o);
+const isPractice = d => String(d || '').endsWith('-practice');
+const fmtDay = (date, o = { weekday:'short', month:'short', day:'numeric' }) => new Date(String(date).slice(0,10) + 'T12:00:00').toLocaleDateString('en-US', o);
 const fmtWhen = ms => new Date(ms).toLocaleString('en-US', { timeZone:TZ, weekday:'short', hour:'numeric', minute:'2-digit' }).replace(':00','');
 const fmtTime = t => { if (!t) return ''; const [h,m] = t.split(':').map(Number); return `${(h % 12) || 12}:${String(m).padStart(2,'0')} ${h < 12 ? 'AM' : 'PM'}`; };
 const teeTimes = r => { const out = []; if (!r?.firstTee) return out; let [h,m] = r.firstTee.split(':').map(Number);
   for (let i = 0; i < (r.groups || 6); i++){ out.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`); m += (r.interval || 8); h += Math.floor(m/60); m %= 60; } return out; };
-const roundsSorted = () => Object.values(S.rounds).sort((a,b) => a.date.localeCompare(b.date));
-const nextRound = () => roundsSorted().find(r => r.date >= todayET() && r.status !== 'final');
+const roundsSorted = () => Object.values(S.rounds).filter(r => !isPractice(r.date)).sort((a,b) => a.date.localeCompare(b.date));
+const nextRound = () => roundsSorted().find(r => !isPractice(r.date) && r.date >= todayET() && r.status !== 'final');
 const isOpen = r => r && Date.now() < (r.deadlineMs || defaultDeadline(r.date));
 const courseOf = r => S.courses[r?.courseKey] || null;
 
@@ -537,7 +539,7 @@ function teesTable(reg){
 
 /* ---- Schedule ---- */
 V.schedule = () => {
-  const all = roundsSorted(), t = todayET();
+  const all = roundsSorted().filter(r => !isPractice(r.date)), t = todayET();
   const up = all.filter(r => r.date >= t && r.status !== 'final'), past = all.filter(r => !(r.date >= t && r.status !== 'final')).reverse();
   const row = r => `<a class="li li2" href="#round/${r.date}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div><div class="name">${esc(r.courseName)}</div><div class="small muted">${fmtDay(r.date,{weekday:'long'})} · ${fmtTime(r.firstTee)}${r.greenFee ? ` · ${money(+r.greenFee)}` : ''}</div></div><span class="muted">›</span></a>`;
   const hist = Object.values(S.hist).sort((a,b) => b.date.localeCompare(a.date));
@@ -674,6 +676,56 @@ V.past = date => {
 };
 V.tees = () => `<main>${back()}<div class="pagehead"><h1>Your tees</h1></div>${S.me ? teesTable(sortedCourses().filter(c => c.regular)) : ''}</main>`;
 
+/* ---- Practice round: try scoring with made-up players, nothing real changes ---- */
+const practiceKey = () => todayET() + '-practice';
+function practiceCard(){
+  if (!isLead()) return '';
+  const pr = Object.values(S.rounds).find(r => isPractice(r.date));
+  if (pr) return `<section class="card"><h2>Practice round</h2><p class="small">${esc(pr.courseName)} · ${pr.status === 'final' ? 'finalized' : 'in progress'}. Nothing in it counts.</p>
+    <div class="row"><a class="btn" href="#score/${pr.date}">Score</a><a class="btn ghost" href="#live/${pr.date}">Leaderboard</a><a class="btn ghost" href="#round/${pr.date}">Round page</a><button class="btn ghost danger" id="pracDel" data-date="${pr.date}">Delete practice round</button></div><div class="small" id="pracMsg" role="status"></div></section>`;
+  return `<section class="card"><h2>Practice round</h2><p class="small">Try scoring, the leaderboard, finalizing and the report with made-up results. It signs up 8 members and a guest with every game, puts you in Group 1 as the app scorer, and publishes the pairings. Members don’t see it, and nothing touches quotas, standings, history or payments.</p>
+    <div class="row"><select id="pracCourse">${sortedCourses().filter(c => c.regular).map(c => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select><button class="btn" id="pracGo">Start practice round</button></div><div class="small" id="pracMsg" role="status"></div></section>`;
+}
+async function startPractice(){
+  const key = practiceKey(), c = S.courses[$('#pracCourse').value], me = S.prof?.pid, by = shortName(S.me)||'', at = now();
+  const others = Object.keys(S.members).filter(id => id !== me && S.members[id].active !== false).sort(() => Math.random() - .5).slice(0, 7);
+  const ids = [me, ...others].filter(Boolean), all = { skins:true, champ:true, quota:true, ctp:true, blind:true, birdie:true };
+  const b = writeBatch(fs);
+  b.set(doc(fs, 'rounds/'+key), { courseKey:c.key, courseName:c.name, firstTee:'09:00', groups:3, interval:8, greenFee:'', notes:'Practice round', deadlineMs:Date.now() + 864e5, payByMs:Date.now() + 864e5, status:'open', practice:true, by, at });
+  ids.forEach(id => b.set(doc(fs, `signups/${key}/players/${id}`), { pid:id, tee:'', teeRole:'default', games:all, at, by }));
+  b.set(doc(fs, `signups/${key}/guests/practice-guest`), { host:me, first:'Pat', last:'Practice', index:15.0, gender:'M', tee:'', games:{ skins:true, champ:true, ctp:true, blind:true, birdie:true }, at, by });
+  const order = [me, others[0], 'practice-guest', others[1], ...others.slice(2)].filter(Boolean);
+  b.set(doc(fs, 'pairings/'+key), { status:'published', groups:[{ time:'09:00', ids:order.slice(0,4) }, { time:'09:08', ids:order.slice(4,7) }, { time:'09:16', ids:order.slice(7) }], by, at });
+  b.set(doc(fs, `live/${key}/groups/0`), { scorer:me, by, at });
+  await b.commit();
+  location.hash = '#score/'+key;
+}
+async function fillPractice(date){
+  const RG = roundGames(date), b = writeBatch(fs), roll = () => [-1,0,0,0,1,1,1,2][Math.floor(Math.random()*8)];
+  RG.P.forEach(p => { const holes = {}; p.H.forEach(x => { if (x.g == null) holes[x.h] = Math.max(2, Math.min(maxGross(x.par, x.s), x.par + x.s + roll())); });
+    if (Object.keys(holes).length) b.set(doc(fs, `live/${date}/cards/${p.id}`), { holes, group:p.group, v9:true, final:true }, { merge:true }); });
+  await b.commit();
+}
+async function deletePractice(date){
+  const b = writeBatch(fs), paths = new Set();
+  for (const c of [`signups/${date}/players`, `signups/${date}/guests`, `live/${date}/cards`, `live/${date}/groups`]){
+    const q = await getDocs(collection(fs, c)); q.docs.forEach(d => paths.add(`${c}/${d.id}`));
+    // also anything already loaded here
+    const known = c.includes('players') ? suOf(date).players : c.includes('guests') ? suOf(date).guests : c.includes('cards') ? liveOf(date).cards : liveOf(date).groups;
+    Object.keys(known || {}).forEach(id => paths.add(`${c}/${id}`));
+  }
+  ['live/'+date, 'pairings/'+date, 'rounds/'+date].forEach(p => paths.add(p));
+  paths.forEach(p => b.delete(doc(fs, p)));
+  await b.commit(); delete S.rounds[date];
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'pracGo'){ say('pracMsg','Setting up…'); try{ await startPractice(); }catch(err){ say('pracMsg', 'Couldn’t start: ' + (err?.code || err?.message)); } }
+  if (b.id === 'pracFill'){ try{ await fillPractice(b.dataset.date); }catch(err){ alert('Couldn’t fill: ' + (err?.code || err?.message)); } }
+  if (b.id === 'pracDel'){ if (!await ask('Delete the practice round and everything in it?')) return; watchLive(b.dataset.date);
+    try{ await deletePractice(b.dataset.date); say('pracMsg','Deleted.'); render(); }catch(err){ say('pracMsg', 'Couldn’t delete: ' + (err?.code || err?.message)); } }
+});
+
 /* ---- actions for phase 2 ---- */
 document.addEventListener('change', e => { if (e.target.closest('#suForm')) suTotal(); });
 document.addEventListener('change', e => {
@@ -793,7 +845,7 @@ function watchLive(date){
   ];
 }
 const liveOf = date => S.live[date] || { meta:{}, groups:{}, cards:{} };
-const isRoundDay = r => r && r.date === todayET();
+const isRoundDay = r => r && String(r.date).slice(0,10) === todayET();
 const pubGroups = date => { const p = S.pair[date]; return p && p.status === 'published' ? (p.groups || []) : []; };
 const groupOf = (date, id) => pubGroups(date).findIndex(g => g.ids.includes(id));
 
@@ -892,6 +944,7 @@ function roundGames(date){
   return out;
 }
 
+const practiceNote = date => isPractice(date) ? `<div class="banner" style="background:#fff4d6;color:#5a4300;border-color:#e8c66a"><b>Practice round.</b> Nothing here touches real quotas, standings, history or payments. Delete it from Admin → Practice round when you’re done.</div>` : '';
 /* ---- Score (the group's app scorer) ---- */
 V.score = date => {
   const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
@@ -904,7 +957,7 @@ V.score = date => {
     <div class="pgroups">${G.map((g,i) => `<button class="pg" data-pickg="${i}" style="text-align:left;cursor:pointer"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(shortOf(id))}</div>`).join('')}</button>`).join('')}</div></main>`; }
   const grp = G[gi], who = LV.groups[gi]?.scorer, mine = who === me;
   const RG = roundGames(date), ids = grp.ids.filter(id => RG.by[id]);
-  const head = `${back('#round/'+date,'Round')}<div class="pagehead"><h1>Group ${gi+1}</h1><a class="btn ghost" href="#live/${date}">Leaderboard</a></div>
+  const head = `${back('#round/'+date,'Round')}${practiceNote(date)}<div class="pagehead"><h1>Group ${gi+1}</h1><a class="btn ghost" href="#live/${date}">Leaderboard</a></div>
     <div class="muted">${esc(r.courseName)} · ${fmtTime(grp.time)} · ${ids.map(id => esc(shortOf(id))).join(', ')}</div>`;
   if (!mine && !(isLead() && S.edit.scoreAs === gi)){
     return `<main>${head}<section class="card"><h2>Who’s keeping score in the app?</h2>
@@ -957,9 +1010,10 @@ V.live = date => {
     <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved.</p>`;
   if (tab === 'games') body = gamesHTML(RG, date);
   if (tab === 'card') body = cardsHTML(RG, date);
-  return `<main>${back('#round/'+date,'Round')}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
+  return `<main>${back('#round/'+date,'Round')}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
     <div class="muted">${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
     <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>${body}
+    ${isLead() && !final && isPractice(date) ? `<button class="btn ghost" id="pracFill" data-date="${date}" style="margin-top:12px">Practice: fill every unplayed hole with made-up scores</button>` : ''}
     ${isLead() && !final ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
     ${final ? `<div class="row" style="margin-top:12px"><a class="btn ghost" href="#report/${date}">Round report (PDF)</a>${isLead() ? `<button class="btn ghost" id="unfinal" data-date="${date}">Reopen for corrections</button>` : ''}</div>` : ''}</main>`;
 };
@@ -1001,14 +1055,14 @@ V.finalize = date => {
   const RG = roundGames(date), g = RG.games, bl = g.blind, LV = liveOf(date);
   const notDone = RG.P.filter(p => !p.done), notChecked = RG.P.filter(p => p.done && !p.final);
   const opts = sel => `<option value="">— pick —</option>` + bl.players.map(p => `<option value="${esc(p.id)}"${sel === p.id ? ' selected' : ''}>${esc(shortOf(p.id))}</option>`).join('');
-  return `<main>${back('#live/'+date,'Leaderboard')}<div class="pagehead"><h1>Finalize</h1></div><div class="muted">${esc(r.courseName)} · ${fmtDay(date)}</div>
+  return `<main>${back('#live/'+date,'Leaderboard')}${practiceNote(date)}<div class="pagehead"><h1>Finalize</h1></div><div class="muted">${esc(r.courseName)} · ${fmtDay(date)}</div>
     ${r.status === 'final' ? `<div class="banner">This round was finalized${r.finalBy ? ` by ${esc(r.finalBy)}` : ''}. Finalizing again replaces the results.</div>` : ''}
     <section class="card"><h2>Blind Draw</h2><div class="small muted" style="margin-top:-6px">${bl.n} players · ${bl.draws.filter(d=>d.amt===10).length} draws at $10${bl.draws.some(d=>d.k==='sq') ? ' + Blind Squirrel at $5' : ''}</div>
       ${bl.draws.map(d => `<label>${d.label} · ${money(d.amt)}<select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(LV.meta?.blind?.[d.k])}</select></label>`).join('') || '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
     ${notDone.length ? `<div class="banner">Not finished: ${notDone.map(p => `${esc(shortOf(p.id))} (thru ${p.thru})`).join(', ')}. Finish or fix their scores first.</div>` : ''}
     ${notChecked.length ? `<div class="banner">Not checked against the paper card: ${notChecked.map(p => esc(shortOf(p.id))).join(', ')}.</div>` : ''}
     ${payoutsHTML(RG)}
-    <section class="card"><h2>Finalize the round</h2><p class="small">Saves the results to history, updates everyone’s quota (average of their last 3 rounds) and the Player of the Month race${S.gc?.pid ? ', and ends the Game Coordinator role' : ''}.</p>
+    <section class="card"><h2>Finalize the round</h2><p class="small">${isPractice(date) ? '<b>Practice:</b> marks the round final and opens the report. Nothing real is updated. ' : ''}Saves the results to history, updates everyone’s quota (average of their last 3 rounds) and the Player of the Month race${S.gc?.pid ? ', and ends the Game Coordinator role' : ''}.</p>
       <div class="row"><button class="btn" id="finGo" data-date="${date}"${notDone.length ? ' disabled' : ''}>Finalize round</button><span class="small" id="finMsg" role="status"></span></div></section></main>`;
 };
 function payoutsHTML(RG){
@@ -1021,6 +1075,7 @@ function payoutsHTML(RG){
     </tbody></table></div></section>`;
 }
 async function finalizeRound(date){
+  if (isPractice(date)){ await setDoc(doc(fs, 'rounds/'+date), { status:'final', finalBy:shortName(S.me)||'', finalAt:now() }, { merge:true }); return; }
   const r = S.rounds[date], RG = roundGames(date), by = shortName(S.me) || '', at = now(), month = date.slice(0,7);
   const prev = S.hist[date]?.prev || {};
   const b = writeBatch(fs);
@@ -1072,7 +1127,7 @@ V.report = date => {
   watchLive(date);
   const RG = roundGames(date), P = [...RG.P].sort((a,b) => b.pts - a.pts);
   return `<main class="report">${back('#live/'+date,'Results')}<div class="row noprint"><button class="btn" id="printRep">Save as PDF / Print</button></div>
-    <div class="rephead"><img src="fpg-logo.jpg" alt="" width="64" height="64"><div><h1>Florida Players Group · Round Report</h1><div>${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</div><div class="small muted">${MOTTO}${r.finalBy ? ` · finalized by ${esc(r.finalBy)}` : ''}</div></div></div>
+    ${practiceNote(date)}<div class="rephead"><img src="fpg-logo.jpg" alt="" width="64" height="64"><div><h1>Florida Players Group · Round Report</h1><div>${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</div><div class="small muted">${MOTTO}${r.finalBy ? ` · finalized by ${esc(r.finalBy)}` : ''}</div></div></div>
     <h2>Results</h2><table class="compact"><thead><tr><th>#</th><th>Player</th><th>Tee</th><th class="num">Gross</th><th class="num">Pts</th><th class="num">Quota</th><th class="num">+/−</th></tr></thead><tbody>
     ${P.map((p,i) => `<tr><td>${i+1}</td><td>${esc(nameOf(p.id))}</td><td>${p.tee ? esc(p.tee.name) : ''}</td><td class="num">${p.gross}</td><td class="num">${p.pts}</td><td class="num">${p.quota ?? '—'}</td><td class="num">${p.diff == null ? '' : (p.diff>0?'+':'') + p.diff}</td></tr>`).join('')}</tbody></table>
     <h2>Games</h2>${gamesHTML(RG, date)}
