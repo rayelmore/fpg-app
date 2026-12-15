@@ -1,0 +1,70 @@
+rules_version = '2';
+// FPG App — Firestore security rules (phase 1: sign-in, roles, members, payment handles, courses)
+// Paste EVERYTHING into Firebase console → Firestore Database → Rules, then Publish.
+// This copy in GitHub is the master: change it here first, then paste it into Firebase.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    // A real email login whose address has been confirmed
+    function verified() {
+      return signedIn() && request.auth.token.email != null && request.auth.token.email_verified == true;
+    }
+    function isRay() {
+      return verified() && request.auth.token.email.lower() in ['ray.elmore@powerflightgolf.com', 'ray.elmore@gmail.com'];
+    }
+    function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() { return hasProfile() && me().role in ['member', 'leader', 'admin']; }
+    function admin() { return hasProfile() && me().role == 'admin'; }
+    // Leaders: Ray (admin), Kelleye and Bridgette (leader)
+    function leaderRole() { return hasProfile() && me().role in ['leader', 'admin']; }
+    // Game Coordinator: one player, one round. Checked on every read, so removal takes effect at once.
+    function isGC() {
+      return active() && exists(/databases/$(database)/documents/settings/gc)
+        && get(/databases/$(database)/documents/settings/gc).data.pid == me().pid;
+    }
+    function lead() { return leaderRole() || isGC(); }
+    function own(pid) { return active() && me().pid == pid; }
+    // a payment handle is a phone, email or $cashtag; long digit strings (account/card numbers) are refused
+    function handleOk(d) {
+      return !('payHandle' in d) || (d.payHandle is string && d.payHandle.size() <= 60
+        && !d.payHandle.matches('.*[0-9]{12,}.*'));
+    }
+
+    // Login profiles: who is who, and their role. Only Ray manages roles.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || lead());
+      allow create: if admin() || (request.auth.uid == uid && isRay() && request.resource.data.role == 'admin');
+      allow update, delete: if admin();
+    }
+
+    // Member directory: every member sees it; leaders edit; a member may change only his own usual tee
+    match /members/{pid} {
+      allow read: if active();
+      allow write: if leaderRole();
+      allow update: if own(pid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['teePref', 'at']);
+    }
+
+    // Private details (email, phone, payment handle): the member himself, leaders and the Game Coordinator only
+    match /private/{pid} {
+      allow read: if lead() || own(pid);
+      allow write: if leaderRole() && handleOk(request.resource.data);
+      allow create, update: if own(pid) && handleOk(request.resource.data)
+        && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['payMethod', 'payHandle', 'at']);
+    }
+
+    // Courses and tees: members read; leaders edit
+    match /courses/{id} { allow read: if active(); allow write: if leaderRole(); }
+
+    // Settings, including settings/gc (the Game Coordinator): members read; only Ray assigns or removes
+    match /settings/{id} { allow read: if active(); allow write: if admin(); }
+
+    // Change History: leaders add entries, only Ray reads, nobody edits or erases
+    match /auditlog/{id} {
+      allow create: if lead() && request.resource.data.uid == request.auth.uid;
+      allow read: if isRay();
+      allow update, delete: if false;
+    }
+  }
+}
