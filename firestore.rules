@@ -61,6 +61,35 @@ service cloud.firestore {
     // Settings, including settings/gc (the Game Coordinator): members read; only Ray assigns or removes
     match /settings/{id} { allow read: if active(); allow write: if admin(); }
 
+    // Rounds on the schedule: members read; leaders add and edit
+    match /rounds/{date} { allow read: if active(); allow write: if leaderRole(); }
+    // Before the round's sign-up deadline (Thursday 12:00 PM, stored on the round)
+    function open(date) {
+      return exists(/databases/$(database)/documents/rounds/$(date))
+        && request.time.toMillis() < get(/databases/$(database)/documents/rounds/$(date)).data.deadlineMs;
+    }
+    // Only leaders and the Game Coordinator mark payments
+    function noPaid(d) { return !('paid' in d) && !('paidBy' in d) && !('paidAt' in d); }
+    // Sign-ups: a member signs himself up, changes or withdraws until the deadline; leaders any time
+    match /signups/{date}/players/{pid} {
+      allow read: if active();
+      allow create: if lead() || (own(pid) && open(date) && noPaid(request.resource.data));
+      allow update: if lead() || (own(pid) && open(date)
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['paid', 'paidBy', 'paidAt']));
+      allow delete: if lead() || (own(pid) && open(date));
+    }
+    // Guests: a member adds or removes only his own guests until the deadline; leaders any time
+    match /signups/{date}/guests/{gid} {
+      allow read: if active();
+      allow create: if lead() || (active() && open(date) && request.resource.data.host == me().pid && noPaid(request.resource.data));
+      allow update: if lead();
+      allow delete: if lead() || (active() && open(date) && resource.data.host == me().pid);
+    }
+    // Pairings: members read; leaders and the Game Coordinator build and publish
+    match /pairings/{date} { allow read: if active(); allow write: if lead(); }
+    // Results from the old app: members read; only Ray imports
+    match /history/{date} { allow read: if active(); allow write: if admin(); }
+
     // Change History: leaders add entries, only Ray reads, nobody edits or erases
     match /auditlog/{id} {
       allow create: if lead() && request.resource.data.uid == request.auth.uid;
