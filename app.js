@@ -579,7 +579,12 @@ V.signup = arg => {
     <div class="muted">${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})} · ${esc(r.courseName)} · ${fmtTime(r.firstTee)}</div>
     ${!open ? '<div class="banner">Sign-up is closed; you’re changing this as a leader.</div>' : ''}
     <section class="card"><form class="form" id="suForm" data-date="${date}" data-pid="${esc(pid)}">
-      <label>Tee<select name="tee">${tees.map(t => `<option value="${esc(t.key)}"${t.key===curTee?' selected':''}>${esc(t.name)} · ${t.role} · ${t.yards.toLocaleString()} yd · ${strokes(m.index, t) ?? '—'} strokes</option>`).join('') || '<option value="">Course tees not set up</option>'}</select></label>
+      <fieldset style="border:0;padding:0;margin:0"><legend><b>Tee box</b> <span class="small muted">· pick where you’re playing from</span></legend>
+        ${tees.length ? `<div class="teepick">${tees.map(t => { const n = strokes(m.index, t), usual = t.key === (c && myTee(c, m)?.key);
+          return `<label class="teeopt"><input type="radio" name="tee" value="${esc(t.key)}"${t.key===curTee?' checked':''} required><span class="teechip t-${esc(t.name.toLowerCase().split(' ')[0])}">${esc(t.name)}</span>
+            <div><div><b>${t.yards.toLocaleString()} yd</b>${t.role === 'alternate' ? '<span class="teetag">Alternate</span>' : ''}${usual ? '<span class="teetag">Your usual</span>' : ''}</div><div class="tmeta">Rating ${(+t.rating).toFixed(1)} · Slope ${t.slope} · Par ${t.par}</div></div>
+            <div class="tstk">${n ?? '—'}<small>strokes</small></div></label>`; }).join('')}</div>` : '<p class="small muted">This course’s tees aren’t set up yet.</p>'}
+      </fieldset>
       <div><div class="row" style="justify-content:space-between"><b>Games</b><button type="button" class="linkbtn" id="suAll" style="margin:0">All in</button></div>${gameBoxes(g, false, 'g_')}</div>
       <div class="small" id="suTotal"></div>
       <div class="row"><button class="btn" type="submit">${cur ? 'Save changes' : 'Sign me up'}</button>${cur ? `<button type="button" class="btn ghost danger" id="suOut" data-date="${date}" data-pid="${esc(pid)}">Withdraw</button>` : ''}<span class="small" id="suMsg" role="status"></span></div>
