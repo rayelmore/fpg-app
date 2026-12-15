@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FPG · Florida Players Group</title>
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#1A6B3A">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -386,14 +387,15 @@ td.wrap{white-space:normal}
 .form label.chk{padding:4px 0}
 
 .teepick{display:grid;gap:8px;margin-top:6px}
-.teeopt{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:10px 12px;border:1.5px solid rgba(0,0,0,.15);border-radius:12px;cursor:pointer;background:#fff}
+.teeopt{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:10px 12px;border:1.5px solid var(--line);border-radius:12px;cursor:pointer;background:var(--surface);color:var(--ink)}
 .teeopt input{position:absolute;opacity:0;pointer-events:none}
-.teeopt:has(input:checked){border-color:#1A6B3A;box-shadow:0 0 0 2px rgba(26,107,58,.25);background:#f2f8f3}
+.teeopt:has(input:checked){border-color:#1A6B3A;box-shadow:0 0 0 2px rgba(42,148,85,.3);background:color-mix(in srgb,var(--green) 12%,var(--surface))}
 .teeopt:has(input:focus-visible){outline:2px solid #1A6B3A;outline-offset:2px}
-.teeopt .tmeta{font-size:12.5px;color:#666;margin-top:2px}
+.teeopt .tmeta{font-size:12.5px;color:var(--muted);margin-top:2px}
 .teeopt .tstk{text-align:right;font-weight:700;font-size:18px;line-height:1}
-.teeopt .tstk small{display:block;font-size:11px;font-weight:500;color:#666}
-.teetag{font-size:11px;font-weight:600;color:#1A6B3A;background:#e6f2e9;border-radius:6px;padding:1px 6px;margin-left:6px}
+.teeopt .tstk small{display:block;font-size:11px;font-weight:500;color:var(--muted)}
+.teetag{font-size:11px;font-weight:600;color:var(--green-2);background:color-mix(in srgb,var(--green) 15%,transparent);border-radius:6px;padding:1px 6px;margin-left:6px}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) a.btn{color:#fff}:root:not([data-theme="light"]) a.btn.gold{color:#1d2417}:root:not([data-theme="light"]) a.btn.ghost{color:var(--green-2)}:root:not([data-theme="light"]) a.btn.ghostw{color:#fff}}
 </style>
 </head>
 <body class="gated">
