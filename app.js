@@ -16,6 +16,8 @@ const firebaseConfig = {
 };
 // First-time setup: these verified emails may make themselves the administrator. Must match firestore.rules.
 const BOOTSTRAP = { 'ray.elmore@powerflightgolf.com':'ray-elmore', 'ray.elmore@gmail.com':'ray-elmore' };
+// Ray's existing login (Firebase user ID). Lets setup finish even if the verification email never arrives. Must match firestore.rules.
+const BOOT_UIDS = ['ZElkG6hzHoa1khWYd6vGDzcYVNy2'];
 const MOTTO = 'Good Golf, Good Friends, Good Times';
 
 const app = initializeApp(firebaseConfig);
@@ -151,7 +153,7 @@ async function start(user){
   let prof = null;
   try{ const s = await getDoc(doc(fs, 'users/'+user.uid)); prof = s.exists() ? s.data() : null; }catch(e){ prof = null; }
   if (!prof && BOOTSTRAP[email]){
-    if (!user.emailVerified){
+    if (!user.emailVerified && !BOOT_UIDS.includes(user.uid)){
       showGate(`<div class="gbox"><h1>Check your email</h1><p>We sent a link to <b>${esc(email)}</b>. Tap it, then come back and press Continue.</p>
         <div class="row" style="justify-content:center"><button class="btn" id="gReload">Continue</button><button class="btn ghost" id="gResend">Send again</button><button class="linkbtn" id="gOut">Sign out</button></div><div class="small" id="gMsg" role="status"></div></div>`); return;
     }

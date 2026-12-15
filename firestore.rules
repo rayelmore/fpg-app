@@ -11,7 +11,8 @@ service cloud.firestore {
       return signedIn() && request.auth.token.email != null && request.auth.token.email_verified == true;
     }
     function isRay() {
-      return verified() && request.auth.token.email.lower() in ['ray.elmore@powerflightgolf.com', 'ray.elmore@gmail.com'];
+      return (verified() && request.auth.token.email.lower() in ['ray.elmore@powerflightgolf.com', 'ray.elmore@gmail.com'])
+        || (signedIn() && request.auth.uid == 'ZElkG6hzHoa1khWYd6vGDzcYVNy2');   // Ray's login (ray.elmore@gmail.com)
     }
     function hasProfile() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
     function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
