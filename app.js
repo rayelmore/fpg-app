@@ -961,7 +961,7 @@ V.live = date => {
     <div class="muted">${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
     <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>${body}
     ${isLead() && !final ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
-    ${final ? `<a class="btn ghost" href="#report/${date}" style="margin-top:12px">Round report (PDF)</a>` : ''}</main>`;
+    ${final ? `<div class="row" style="margin-top:12px"><a class="btn ghost" href="#report/${date}">Round report (PDF)</a>${isLead() ? `<button class="btn ghost" id="unfinal" data-date="${date}">Reopen for corrections</button>` : ''}</div>` : ''}</main>`;
 };
 function gamesHTML(RG, date){
   const g = RG.games, nm = id => esc(shortOf(id)), sec = (t, sub, b) => `<section class="card"><h2>${t}</h2><div class="small muted" style="margin-top:-6px">${sub}</div>${b}</section>`;
@@ -1115,6 +1115,8 @@ document.addEventListener('click', async e => {
     case 'finGo': if (!await ask('Finalize this round? Quotas and standings will update.')) return; say('finMsg','Finalizing…');
       try{ await finalizeRound(date); location.hash = '#report/'+date; }catch(err){ say('finMsg', 'Couldn’t finalize: ' + (err?.code || err?.message || 'error')); } return;
     case 'printRep': window.print(); return;
+    case 'unfinal': if (!await ask('Reopen this round so scores can be fixed? Finalize it again when you’re done; the results, quotas and standings are then replaced, not added twice.')) return;
+      try{ await setDoc(doc(fs, 'rounds/'+date), { status:'open', reopenedBy:shortName(S.me)||'', reopenedAt:now() }, { merge:true }); logChange('rounds/'+date, { status:'final' }, { status:'open' }); }catch(err){ alert(noWrite); } return;
   }
 });
 document.addEventListener('change', async e => {

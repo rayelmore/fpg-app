@@ -73,7 +73,7 @@ service cloud.firestore {
     match /rounds/{date} {
       allow read: if active();
       allow write: if leaderRole();
-      allow update: if isGC() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'finalBy', 'finalAt']);
+      allow update: if isGC() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'finalBy', 'finalAt', 'reopenedBy', 'reopenedAt']);
     }
     // Before the round's sign-up deadline (Thursday 12:00 PM, stored on the round)
     function open(date) {
