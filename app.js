@@ -38,7 +38,7 @@ const ask = msg => Promise.resolve(window.confirm(msg));
 const S = {
   user:null, prof:null, me:null,          // Firebase user, users/{uid} profile, my members/{pid} doc
   members:{}, priv:{}, courses:{}, users:{}, gc:null,
-  rounds:{}, su:{}, pair:{}, hist:{}, standings:null, audit:null,
+  rounds:{}, su:{}, pair:{}, hist:{}, standings:null, potm:null, audit:null,
   view:'home', arg:'', edit:{}, notes:{}
 };
 const role = () => S.prof?.role || 'member';
@@ -173,6 +173,7 @@ async function start(user){
   sub(collection(fs, 'rounds'), s => { S.rounds = {}; s.docs.forEach(d => S.rounds[d.id] = { date:d.id, ...d.data() }); render(); });
   sub(collection(fs, 'history'), s => { S.hist = {}; s.docs.forEach(d => S.hist[d.id] = { date:d.id, ...d.data() }); render(); });
   sub(doc(fs, 'settings/standings'), s => { S.standings = s.exists() ? s.data() : null; render(); });
+  sub(doc(fs, 'settings/potm'), s => { S.potm = s.exists() ? s.data() : null; render(); });
   sub(doc(fs, 'settings/gc'), s => { S.gc = s.exists() ? s.data() : null; watchLeaderData(); render(); });
   sub(doc(fs, 'users/'+user.uid), s => { if (s.exists()){ S.prof = s.data(); if (S.prof.role === 'disabled') signOut(auth); watchLeaderData(); render(); } });
   // my own private record (payment handle) is readable by me
@@ -369,7 +370,7 @@ V.import = () => {
     <section class="card"><h2>Members</h2><p class="small">Pick the <b>fpg-members-import.json</b> file Claude gave you. It adds or updates each member and their private payment details. It doesn’t create logins: do that from each member’s page.</p>
       <input type="file" id="impFile" accept=".json,application/json" aria-label="Member import file">
       <div id="impPrev"></div><span class="small" id="impMMsg" role="status"></span></section>
-    <section class="card"><h2>History</h2><p class="small">Pick <b>fpg-history-import.json</b>: everyone’s last three rounds and quota, this month’s standings and recent results from the old app.</p>
+    <section class="card"><h2>History</h2><p class="small">Pick <b>fpg-history-import.json</b>: everyone’s last three rounds and quota, this month’s standings, the 2026 Players of the Month and recent results from the old app.</p>
       <input type="file" id="histFile" accept=".json,application/json" aria-label="History import file">
       <div id="histPrev"></div><span class="small" id="histMsg" role="status"></span></section></main>`;
 };
@@ -458,7 +459,7 @@ V.home = () => {
   let h = hero + '<main>';
   if (!m) h += `<div class="banner">Your login isn’t linked to a member record yet. ${isAdmin() ? 'Load the member list under Admin → Import data.' : 'Ask Ray to finish setting up the member list.'}</div>`;
   if (isGC()) h += `<div class="banner good">You’re the Game Coordinator for ${esc(S.gc.label || 'this round')}. <a href="#manage/${esc(S.gc.date || r?.date || '')}">Check in payments</a></div>`;
-  h += nextCard(r) + playingCard(r) + scheduleCard(r) + lastCard() + standingsCard() + teesCard();
+  h += nextCard(r) + playingCard(r) + scheduleCard(r) + lastCard() + standingsCard() + potmCard() + teesCard();
   return h + '</main>';
 };
 function nextCard(r){
@@ -507,10 +508,20 @@ function lastCard(){
 }
 function standingsCard(){
   const s = S.standings; if (!s || !(s.rows||[]).length) return '';
-  const rows = [...s.rows].sort((a,b) => b.over - a.over), mi = rows.findIndex(x => x.pid === S.prof?.pid);
+  const rows = [...s.rows].sort((a,b) => b.over - a.over || b.rounds - a.rounds), mi = rows.findIndex(x => x.pid === S.prof?.pid);
   const label = new Date(s.month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long' });
-  return card(`${label} standings`, `<div class="list">${rows.slice(0,5).map((x,i) => `<div class="li"><span class="medal">${i+1}</span><div class="name">${esc(x.pid ? nameOf(x.pid) : x.name)}</div><span class="small muted">${x.rounds} rd${x.rounds>1?'s':''}</span><span class="${x.over>=0?'up':'down'}" style="min-width:34px;text-align:right">${x.over>0?'+':''}${x.over}</span></div>`).join('')}</div>
-    ${mi >= 5 ? `<div class="small" style="margin-top:6px">You: ${mi+1}th · ${rows[mi].over>0?'+':''}${rows[mi].over}</div>` : ''}<div class="small muted">Points over quota this month.</div>`, 'stand');
+  const lead = rows.find(x => x.rounds >= 3);
+  const li = (x,i) => `<div class="li"${x.rounds<3?' style="opacity:.7"':''}><span class="medal">${i+1}</span><div class="name">${esc(x.pid ? nameOf(x.pid) : x.name)}</div><span class="small muted">${x.rounds} rd${x.rounds>1?'s':''}</span><span class="${x.over>=0?'up':'down'}" style="min-width:34px;text-align:right">${x.over>0?'+':''}${x.over}</span></div>`;
+  return card(`Player of the Month · ${label}`, `<div class="list">${rows.slice(0,5).map(li).join('')}</div>
+    ${mi >= 5 ? `<div class="small" style="margin-top:6px">You: ${mi+1}th · ${rows[mi].over>0?'+':''}${rows[mi].over} · ${rows[mi].rounds} rd${rows[mi].rounds>1?'s':''}</div>` : ''}
+    <div class="small muted" style="margin-top:6px">Total over quota for the month. Members need 3 rounds to win. ${lead ? `Leading with 3+: <b>${esc(lead.pid ? nameOf(lead.pid) : lead.name)}</b> ${lead.over>0?'+':''}${lead.over}.` : 'Nobody has 3 rounds yet.'}</div>`, 'stand');
+}
+function potmCard(){
+  const p = S.potm; if (!p || !(p.winners||[]).length) return '';
+  const mon = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month:'short' });
+  const poy = p.poy?.month ? new Date(p.poy.month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long', year:'numeric' }) : '';
+  return card(`${p.year} Players of the Month`, `<div class="muted small" style="margin-top:-6px">Each winner plays in the Player of the Year tournament${poy ? ` (${poy})` : ''}.</div>
+    <div class="list">${p.winners.map(w => `<div class="li"><span class="small muted" style="min-width:34px">${mon(w.month)}</span><div class="name">${esc(w.pid ? nameOf(w.pid) : w.name)}</div><span class="up">+${w.over}</span></div>`).join('')}</div>`, 'potm');
 }
 function teesCard(){
   const reg = sortedCourses().filter(c => c.regular); if (!reg.length || !S.me) return '';
@@ -738,7 +749,7 @@ let HIMP = null;
 document.addEventListener('change', async e => {
   if (e.target.id !== 'histFile') return;
   try{ const d = JSON.parse(await e.target.files[0].text()); if (d.kind !== 'fpg-history') throw new Error('This isn’t an FPG history file.');
-    HIMP = d; $('#histPrev').innerHTML = `<p class="small">${d.quotas.length} quotas · ${d.standings.rows.length} standings rows · ${d.rounds.length} past rounds (${d.rounds.map(r => fmtDay(r.date,{month:'short',day:'numeric'})).join(', ')})</p><button class="btn" id="impHist">Import history</button>`; }
+    HIMP = d; $('#histPrev').innerHTML = `<p class="small">${d.quotas.length} quotas · ${d.standings.rows.length} standings rows · ${d.potm ? d.potm.winners.length + ' Players of the Month · ' : ''}${d.rounds.length} past rounds (${d.rounds.map(r => fmtDay(r.date,{month:'short',day:'numeric'})).join(', ')})</p><button class="btn" id="impHist">Import history</button>`; }
   catch(err){ say('histMsg', err.message || 'Couldn’t read that file.'); }
 });
 async function importHistory(){
@@ -747,6 +758,7 @@ async function importHistory(){
     const b = writeBatch(fs), by = shortName(S.me) || 'Ray Elmore', at = now();
     HIMP.quotas.forEach(q => b.set(doc(fs, 'members/'+q.pid), { quota:q.quota, recent:q.recent, by, at }, { merge:true }));
     b.set(doc(fs, 'settings/standings'), clean({ ...HIMP.standings, by, at }));
+    if (HIMP.potm) b.set(doc(fs, 'settings/potm'), clean({ ...HIMP.potm, by, at }));
     HIMP.rounds.forEach(r => b.set(doc(fs, 'history/'+r.date), clean({ ...r, by, at })));
     await b.commit(); logChange('history', null, { imported: HIMP.rounds.length });
     say('histMsg', 'History imported.'); $('#histPrev').innerHTML = '';
