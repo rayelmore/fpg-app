@@ -396,6 +396,15 @@ td.wrap{white-space:normal}
 .teeopt .tstk small{display:block;font-size:11px;font-weight:500;color:var(--muted)}
 .teetag{font-size:11px;font-weight:600;color:var(--green-2);background:color-mix(in srgb,var(--green) 15%,transparent);border-radius:6px;padding:1px 6px;margin-left:6px}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) a.btn{color:#fff}:root:not([data-theme="light"]) a.btn.gold{color:#1d2417}:root:not([data-theme="light"]) a.btn.ghost{color:var(--green-2)}:root:not([data-theme="light"]) a.btn.ghostw{color:#fff}}
+.tabs2{display:flex;gap:6px;margin:12px 0}
+.tabbtn{flex:1;padding:9px 6px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);font-weight:700;cursor:pointer}
+.tabbtn.on{background:var(--green);border-color:var(--green);color:#fff}
+.card9 sup{font-size:9px;margin-left:1px}
+.rephead{display:flex;gap:14px;align-items:center;margin:12px 0}
+.rephead h1{font-size:22px;margin:0}
+.report h2{margin-top:18px}
+@media print{#tabs,.noprint,.report > a.small{display:none!important}body,main{background:#fff!important;color:#000!important}.card{box-shadow:none!important;border:1px solid #ccc;break-inside:avoid}main.report{padding-bottom:0}}
+.report table{font-size:13px}
 </style>
 </head>
 <body class="gated">

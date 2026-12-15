@@ -1,5 +1,5 @@
 rules_version = '2';
-// FPG App — Firestore security rules (phase 1: sign-in, roles, members, payment handles, courses)
+// FPG App — Firestore security rules (members, courses, sign-ups, pairings, live scoring, results)
 // Paste EVERYTHING into Firebase console → Firestore Database → Rules, then Publish.
 // This copy in GitHub is the master: change it here first, then paste it into Firebase.
 service cloud.firestore {
@@ -45,6 +45,8 @@ service cloud.firestore {
       allow read: if active();
       allow write: if leaderRole();
       allow update: if own(pid) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['teePref', 'at']);
+      // finalizing a round updates quotas (the Game Coordinator can finalize)
+      allow update: if lead() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['quota', 'recent', 'at', 'by']);
     }
 
     // Private details (email, phone, payment handle): the member himself, leaders and the Game Coordinator only
@@ -59,10 +61,20 @@ service cloud.firestore {
     match /courses/{id} { allow read: if active(); allow write: if leaderRole(); }
 
     // Settings, including settings/gc (the Game Coordinator): members read; only Ray assigns or removes
-    match /settings/{id} { allow read: if active(); allow write: if admin(); }
+    match /settings/{id} {
+      allow read: if active();
+      allow write: if admin();
+      // finalizing: the Player of the Month race updates, and the Game Coordinator role ends
+      allow write: if id == 'standings' && lead();
+      allow delete: if id == 'gc' && lead();
+    }
 
     // Rounds on the schedule: members read; leaders add and edit
-    match /rounds/{date} { allow read: if active(); allow write: if leaderRole(); }
+    match /rounds/{date} {
+      allow read: if active();
+      allow write: if leaderRole();
+      allow update: if isGC() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'finalBy', 'finalAt']);
+    }
     // Before the round's sign-up deadline (Thursday 12:00 PM, stored on the round)
     function open(date) {
       return exists(/databases/$(database)/documents/rounds/$(date))
@@ -87,8 +99,37 @@ service cloud.firestore {
     }
     // Pairings: members read; leaders and the Game Coordinator build and publish
     match /pairings/{date} { allow read: if active(); allow write: if lead(); }
-    // Results from the old app: members read; only Ray imports
-    match /history/{date} { allow read: if active(); allow write: if admin(); }
+    // Results: members read; Ray imports old rounds; leaders and the Game Coordinator finalize new ones
+    match /history/{date} { allow read: if active(); allow write: if admin() || lead(); }
+
+    // Live scoring on round day
+    function inGroup(date, g, id) {
+      return exists(/databases/$(database)/documents/pairings/$(date))
+        && get(/databases/$(database)/documents/pairings/$(date)).data.groups[int(g)].ids.hasAny([id]);
+    }
+    function scorerOf(date, g) {
+      return exists(/databases/$(database)/documents/live/$(date)/groups/$(g))
+        && get(/databases/$(database)/documents/live/$(date)/groups/$(g)).data.scorer == me().pid;
+    }
+    // CTP winners and blind draw: leaders and the GC anything; a group's app scorer may set closest to the pin
+    match /live/{date} {
+      allow read: if active();
+      allow write: if lead();
+      allow create, update: if active() && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['ctp']);
+    }
+    // Who keeps score in the app for each group: a player in that group claims it for himself
+    match /live/{date}/groups/{g} {
+      allow read: if active();
+      allow write: if lead();
+      allow create, update: if active() && request.resource.data.scorer == me().pid && inGroup(date, g, me().pid);
+    }
+    // Scorecards: the group's app scorer enters scores for players in his group
+    match /live/{date}/cards/{id} {
+      allow read: if active();
+      allow write: if lead();
+      allow create, update: if active() && request.resource.data.group is int
+        && scorerOf(date, string(request.resource.data.group)) && inGroup(date, string(request.resource.data.group), id);
+    }
 
     // Change History: leaders add entries, only Ray reads, nobody edits or erases
     match /auditlog/{id} {

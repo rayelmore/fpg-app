@@ -1,6 +1,6 @@
 /* ============================================================
    FPG App — Florida Players Group
-   Phase 1: sign-in, roles, members, payment handles, courses
+   Sign-in, members, courses, sign-up, pairings, scoring, games, payouts
    ============================================================ */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { initializeFirestore, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
@@ -481,7 +481,8 @@ function nextCard(r){
     <div class="meta small">${days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days away`}</div></div></div>
     ${r.notes ? `<div class="note">${esc(r.notes)}</div>` : ''}
     ${status}
-    <div class="row" style="margin-top:12px">${open || isLead() ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div></section>`;
+    ${isRoundDay(r) && pubGroups(r.date).length ? `<div class="row" style="margin-top:12px">${groupOf(r.date, me) >= 0 || isLead() ? `<a class="btn gold" href="#score/${r.date}">Score my group</a>` : ''}<a class="btn ghostw" href="#live/${r.date}">Live leaderboard</a></div>`
+      : `<div class="row" style="margin-top:12px">${open || isLead() ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div>`}</section>`;
 }
 function playingCard(r){
   if (!r) return '';
@@ -555,7 +556,8 @@ V.round = date => {
     ${r.notes ? `<div class="banner">${esc(r.notes)}</div>` : ''}
     <section class="card"><div class="small">Sign-up ${open ? 'closes' : 'closed'} <b>${fmtWhen(r.deadlineMs || defaultDeadline(date))}</b> · Zelle due <b>${fmtWhen(r.payByMs || defaultPayBy(date))}</b></div>
       <div class="row" style="margin-top:10px">${open || isLead() ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : 'Sign up'}</a>` : ''}
-      ${isLead() ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div></section>
+      ${isLead() ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
+      ${pubGroups(date).length && (isRoundDay(r) || r.status === 'final' || isLead()) ? `<div class="row" style="margin-top:10px">${r.status !== 'final' ? `<a class="btn" href="#score/${date}">Score</a>` : ''}<a class="btn ghost" href="#live/${date}">${r.status === 'final' ? 'Results' : 'Leaderboard'}</a>${r.status === 'final' ? `<a class="btn ghost" href="#report/${date}">Round report</a>` : ''}</div>` : ''}</section>
     ${p && p.status === 'published' ? card('Pairings', `<div class="pgroups">${p.groups.map((g,i) => `<div class="pg${g.ids.includes(S.prof?.pid)?' mine':''}"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(nameOf(id))}</div>`).join('')}</div>`).join('')}</div>`) : ''}
     ${card(`Who’s playing · ${L.length}`, L.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Tee</th><th class="num">Strokes</th></tr></thead><tbody>${L.map(x => `<tr><td class="wrap">${esc(x.name)}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td><td>${x.tee ? `<span class="teechip t-${esc(x.tee.name.toLowerCase())}">${esc(x.tee.name)}</span>` : '—'}</td><td class="num">${x.strokes ?? '—'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No one yet.</p>')}</main>`;
 };
@@ -771,11 +773,345 @@ async function importHistory(){
 }
 setInterval(() => { if (S.view === 'home' && !document.hidden) render(); }, 60000);
 
+/* ============================================================
+   Phase 3: playing the round — scoring, live leaderboard, games,
+   finalize, round report
+   ============================================================ */
+// Live data for a round: live/{date} (CTP, blind draw), live/{date}/groups/{g} (who keeps score in the app),
+// live/{date}/cards/{id} (gross scores by hole, paper-card checks)
+S.live = {};
+const liveW = {};
+function watchLive(date){
+  watchRound(date);
+  if (!date || liveW[date]) return;
+  S.live[date] = S.live[date] || { meta:{}, groups:{}, cards:{} };
+  const L = S.live[date];
+  liveW[date] = [
+    onSnapshot(doc(fs, `live/${date}`), s => { L.meta = s.exists() ? s.data() : {}; render(); }, () => {}),
+    onSnapshot(collection(fs, `live/${date}/groups`), s => { L.groups = {}; s.docs.forEach(d => L.groups[d.id] = d.data()); render(); }, () => {}),
+    onSnapshot(collection(fs, `live/${date}/cards`), s => { L.cards = {}; s.docs.forEach(d => L.cards[d.id] = { id:d.id, ...d.data() }); render(); }, () => {})
+  ];
+}
+const liveOf = date => S.live[date] || { meta:{}, groups:{}, cards:{} };
+const isRoundDay = r => r && r.date === todayET();
+const pubGroups = date => { const p = S.pair[date]; return p && p.status === 'published' ? (p.groups || []) : []; };
+const groupOf = (date, id) => pubGroups(date).findIndex(g => g.ids.includes(id));
+
+// Stableford on net score: eagle or better 4, birdie 3, par 2, bogey 1, double bogey or worse 0
+const stbl = d => d <= -2 ? 4 : d === -1 ? 3 : d === 0 ? 2 : d === 1 ? 1 : 0;
+const pctOf = n => n <= 4 ? [60,40] : n <= 8 ? [50,30,20] : [40,25,20,15];
+const r2 = n => Math.round(n * 100) / 100;
+
+// One player's round: per hole gross, strokes, net, points
+function scoreOf(x, holes){
+  const t = x.tee, pars = t?.pars || [], hcp = t?.hcp || [], n = x.strokes || 0, H = [];
+  let pts = 0, gross = 0, thru = 0, f9 = 0, b9 = 0, g9 = 0, gb9 = 0;
+  for (let i = 0; i < 18; i++){
+    const par = pars[i], s = hcp[i] <= n ? 1 : 0, g = holes?.[i+1];
+    if (g == null || !par){ H.push({ h:i+1, par, s, g:null }); continue; }
+    const net = g - s, p = stbl(net - par);
+    H.push({ h:i+1, par, s, g, net, p, hcp:hcp[i] });
+    pts += p; gross += g; thru++; if (i < 9){ f9 += p; g9 += g; } else { b9 += p; gb9 += g; }
+  }
+  return { H, pts, gross, thru, f9, b9, g9, gb9 };
+}
+const maxGross = (par, s) => par + 2 + s;   // net double bogey
+
+// Everything about a round's games, computed from the scores so far
+function roundGames(date){
+  const r = S.rounds[date], L = lineup(r), LV = liveOf(date), cards = LV.cards || {};
+  // once finalized, use each member's quota from before this round (finalizing updates it)
+  const HP = S.hist[date]?.prev || {}, mq = id => HP[id] ? { ...S.members[id], ...HP[id] } : S.members[id];
+  const P = L.map(x => { const m = mq(x.id); const sc = scoreOf(x, cards[x.id]?.holes);
+    const quota = x.guest ? null : (m?.quota ?? null);
+    return { ...x, ...sc, quota, diff: quota == null ? null : sc.pts - quota, done: sc.thru === 18, final: !!cards[x.id]?.final, group: groupOf(date, x.id) }; });
+  const by = Object.fromEntries(P.map(p => [p.id, p]));
+  const inG = k => P.filter(p => p.games?.[k] && !(k === 'quota' && (p.guest || !hasQuota(mq(p.id)))));
+  const pay = {}; const add = (id, k, amt) => { if (!amt) return; pay[id] = pay[id] || {}; pay[id][k] = (pay[id][k] || 0) + amt; };
+  const out = { P, by, pay, games:{} };
+
+  // Skins: net, must be par or better, a tie kills the hole, value carries to the next hole; whole pot split by units won
+  { const sp = inG('skins'), pot = 10 * sp.length, holes = []; let carry = 0, units = 0, open = false;
+    for (let h = 1; h <= 18; h++){
+      if (!sp.length || open || sp.some(p => p.H[h-1].g == null)){ open = true; holes.push({ h, pending:true, carry }); continue; }
+      const sc = sp.map(p => ({ id:p.id, net:p.H[h-1].net, par:p.H[h-1].par })), lo = Math.min(...sc.map(x => x.net)), w = sc.filter(x => x.net === lo);
+      if (w.length === 1 && lo <= w[0].par){ const u = 1 + carry; units += u; holes.push({ h, win:w[0].id, net:lo, u }); carry = 0; }
+      else { carry++; holes.push({ h, tie: w.length > 1 ? w.map(x => x.id) : [], net:lo, over: w.length === 1 }); }
+    }
+    const per = units ? pot / units : 0, wins = {};
+    holes.filter(x => x.win).forEach(x => { wins[x.win] = (wins[x.win] || 0) + x.u; });
+    Object.entries(wins).forEach(([id,u]) => add(id, 'Skins', per * u));
+    out.games.skins = { n:sp.length, pot, holes, units, per, wins, carry, done: !open && sp.length > 0 };
+  }
+  // Champion of the Day: most points; tie broken by points on the hardest hole, then the next hardest…
+  { const cp = inG('champ'), pot = 5 * cp.length, done = cp.length > 0 && cp.every(p => p.done);
+    const byHcp = p => [...p.H].filter(x => x.p != null).sort((a,b) => a.hcp - b.hcp).map(x => x.p);
+    const sorted = [...cp].sort((a,b) => { if (b.pts !== a.pts) return b.pts - a.pts; const A = byHcp(a), B = byHcp(b); for (let i = 0; i < 18; i++){ if ((B[i]||0) !== (A[i]||0)) return (B[i]||0) - (A[i]||0); } return 0; });
+    let winners = [];
+    if (sorted.length){ const top = sorted[0]; winners = sorted.filter(p => p.pts === top.pts && JSON.stringify(byHcp(p)) === JSON.stringify(byHcp(top))).map(p => p.id); }
+    const tiedPts = sorted.length > 1 && sorted[1].pts === sorted[0].pts;
+    if (done) winners.forEach(id => add(id, 'Champion', pot / winners.length));
+    out.games.champ = { n:cp.length, pot, sorted, winners, tiedPts, done };
+  }
+  // Quota: highest over quota; 1–4 players 60/40, 5–8 50/30/20, 9–12+ 40/25/20/15; ties share the places they cover
+  { const qp = inG('quota'), pot = 5 * qp.length, pc = pctOf(qp.length), done = qp.length > 0 && qp.every(p => p.done);
+    const sorted = [...qp].sort((a,b) => b.diff - a.diff), places = [];
+    let i = 0; while (i < sorted.length && i < pc.length){ const tie = sorted.filter(p => p.diff === sorted[i].diff); const share = pc.slice(i, i + tie.length).reduce((a,b) => a + b, 0);
+      places.push({ place:i+1, ids:tie.map(p => p.id), diff:sorted[i].diff, pct:share, each: pot * share / 100 / tie.length }); i += tie.length; }
+    if (done) places.forEach(pl => pl.ids.forEach(id => add(id, 'Quota', pl.each)));
+    out.games.quota = { n:qp.length, pot, pc, sorted, places, done };
+  }
+  // Closest to the Pin: one winner per par 3 (par or better); pot split across the par 3s that have a winner
+  { const cp = inG('ctp'), pot = 5 * cp.length, ref = P.find(p => p.tee)?.tee, p3 = (ref?.pars || []).map((p,i) => p === 3 ? i+1 : 0).filter(Boolean);
+    const W = LV.meta?.ctp || {}, won = p3.filter(h => W[h]?.id), each = won.length ? pot / won.length : 0;
+    won.forEach(h => add(W[h].id, 'CTP', each));
+    out.games.ctp = { n:cp.length, pot, p3, W, won, each };
+  }
+  // Blind Draw: one $10 draw per two players; an odd player makes a $5 Blind Squirrel draw
+  { const bp = inG('blind'), n = bp.length, draws = [];
+    for (let i = 0; i < Math.floor(n/2); i++) draws.push({ k:'d'+(i+1), label:`Draw ${i+1}`, amt:10 });
+    if (n % 2) draws.push({ k:'sq', label:'Blind Squirrel', amt:5 });
+    const W = LV.meta?.blind || {};
+    draws.forEach(d => { if (W[d.k]) add(W[d.k], 'Blind Draw', d.amt); });
+    out.games.blind = { n, pot:5*n, draws, W, players:bp };
+  }
+  // Birdie Pot (cash): natural birdies or better (gross, no strokes); pot split per birdie
+  { const bp = inG('birdie'), pot = 10 * bp.length, list = [];
+    bp.forEach(p => p.H.forEach(x => { if (x.g != null && x.g <= x.par - 1) list.push({ id:p.id, h:x.h, g:x.g, par:x.par }); }));
+    list.sort((a,b) => a.h - b.h);
+    const each = list.length ? pot / list.length : 0, done = bp.length > 0 && bp.every(p => p.done);
+    if (done) list.forEach(b => add(b.id, 'Birdie Pot (cash)', each));
+    out.games.birdie = { n:bp.length, pot, list, each, done };
+  }
+  // Who gets paid: guests' winnings go to the member who brought them
+  out.payTo = id => { const p = by[id]; return p?.guest ? p.host : id; };
+  // round down to the cent so payouts never exceed the pots
+  const fl = n => Math.floor(n * 100 + 1e-6) / 100;
+  Object.values(pay).forEach(g => Object.keys(g).forEach(k => g[k] = fl(g[k])));
+  out.totals = Object.entries(pay).map(([id, g]) => ({ id, g, zelle: r2(Object.entries(g).filter(([k]) => !k.includes('cash')).reduce((a,[,v]) => a + v, 0)), cash: r2(g['Birdie Pot (cash)'] || 0) })).sort((a,b) => (b.zelle + b.cash) - (a.zelle + a.cash));
+  return out;
+}
+
+/* ---- Score (the group's app scorer) ---- */
+V.score = date => {
+  const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
+  watchLive(date);
+  const G = pubGroups(date), LV = liveOf(date), me = S.prof?.pid;
+  if (!G.length) return `<main>${back('#round/'+date,'Round')}<div class="banner">Pairings aren’t published yet. Scoring opens once a leader publishes the groups.</div></main>`;
+  let gi = S.edit.scoreG ?? groupOf(date, me);
+  if (gi < 0 && !isLead()) return `<main>${back('#round/'+date,'Round')}<div class="banner">You’re not in a group for this round. Ask a leader or the Game Coordinator.</div><a class="btn ghost" href="#live/${date}">Leaderboard</a></main>`;
+  if (gi < 0 || gi >= G.length){ return `<main>${back('#round/'+date,'Round')}<div class="pagehead"><h1>Which group?</h1></div>
+    <div class="pgroups">${G.map((g,i) => `<button class="pg" data-pickg="${i}" style="text-align:left;cursor:pointer"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(shortOf(id))}</div>`).join('')}</button>`).join('')}</div></main>`; }
+  const grp = G[gi], who = LV.groups[gi]?.scorer, mine = who === me;
+  const RG = roundGames(date), ids = grp.ids.filter(id => RG.by[id]);
+  const head = `${back('#round/'+date,'Round')}<div class="pagehead"><h1>Group ${gi+1}</h1><a class="btn ghost" href="#live/${date}">Leaderboard</a></div>
+    <div class="muted">${esc(r.courseName)} · ${fmtTime(grp.time)} · ${ids.map(id => esc(shortOf(id))).join(', ')}</div>`;
+  if (!mine && !(isLead() && S.edit.scoreAs === gi)){
+    return `<main>${head}<section class="card"><h2>Who’s keeping score in the app?</h2>
+      ${who ? `<p><b>${esc(nameOf(who))}</b> is scoring this group in the app.</p>` : '<p class="muted">Nobody yet. Your group picks two scorers at the course: one keeps the paper card, one uses the app.</p>'}
+      <div class="row"><button class="btn" id="claimScore" data-date="${date}" data-g="${gi}">${who ? 'Take over scoring' : 'I’m scoring in the app'}</button>${isLead() && who ? `<button class="btn ghost" id="leadScore" data-g="${gi}">Fix scores as a leader</button>` : ''}</div>
+      <p class="small muted">The other scorer keeps the paper card. After 9 and 18 holes you’ll check the app against it.</p></section>
+      ${isLead() && S.edit.scoreG != null ? '<button class="linkbtn" id="otherG">Pick another group</button>' : ''}</main>`;
+  }
+  const P = ids.map(id => RG.by[id]), cards = LV.cards;
+  const hole = S.edit.hole || Math.min(18, (Math.min(...P.map(p => p.thru)) || 0) + 1);
+  const par = P[0]?.H[hole-1]?.par, D = S.edit.draft && S.edit.draft.h === hole && S.edit.draft.d === date ? S.edit.draft : (S.edit.draft = { d:date, h:hole, v:Object.fromEntries(P.map(p => [p.id, p.H[hole-1].g ?? (p.H[hole-1].par + p.H[hole-1].s)])) });
+  const allIn = n0 => P.every(p => p.H.slice(n0, n0 + 9).every(x => x.g != null));
+  const needF = allIn(0) && P.some(p => !cards[p.id]?.v9), needB = !needF && allIn(9) && P.some(p => !cards[p.id]?.final);
+  const isFinal = P.every(p => cards[p.id]?.final);
+  const check = which => `<section class="card" style="border:2px solid var(--gold)"><h2>Check the ${which === 'f' ? 'front 9' : 'back 9'} against the paper card</h2>
+    <div class="tablewrap"><table class="compact"><thead><tr><th>Player</th><th class="num">Gross</th><th class="num">Points</th></tr></thead><tbody>
+    ${P.map(p => `<tr><td>${esc(shortOf(p.id))}</td><td class="num">${which === 'f' ? p.g9 : p.gb9}</td><td class="num">${which === 'f' ? p.f9 : p.b9}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small">Read each player’s ${which === 'f' ? 'front' : 'back'} 9 gross total to the paper scorer. If one doesn’t match, pick the hole below and fix it.</p>
+    <div class="row"><button class="btn" id="${which === 'f' ? 'okF9' : 'okB9'}" data-date="${date}">${which === 'f' ? 'Front 9 matches ✓' : 'Back 9 matches. Save the round ✓'}</button></div></section>`;
+  const ctpW = LV.meta?.ctp?.[hole];
+  return `<main>${head}
+    ${isFinal ? `<section class="card"><h2>Round saved ✓</h2><p class="small">All 18 holes checked against the paper card. The leaderboard shows your group as finished.</p><div class="row"><button class="btn ghost" id="reopen" data-date="${date}">Reopen to fix a score</button></div></section>` : ''}
+    ${!isFinal && needF ? check('f') : ''}${!isFinal && needB ? check('b') : ''}
+    <div class="row" style="justify-content:center"><label for="holeSel"><b>Hole</b></label><select id="holeSel">${P[0].H.map(x => `<option value="${x.h}"${x.h === hole ? ' selected' : ''}>${x.h} · par ${x.par}${P.every(p => p.H[x.h-1].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
+    <div class="steps">${P.map((p,i) => { const x = p.H[hole-1], v = D.v[p.id], dd = v - x.s - x.par;
+      return `<div class="st ${i%2?'':'alt'}"><div><b>${esc(shortOf(p.id))}</b>${x.s ? ' <span class="pill">+1 stroke</span>' : ''}<div class="small muted">${p.thru ? `${p.pts} pts thru ${p.thru}` : 'No holes yet'}${p.quota != null ? ` · quota ${p.quota}` : ''}</div></div>
+        <div class="stepper"><button data-inc="${p.id}" data-by="-1" aria-label="${esc(shortOf(p.id))} one less"${v <= 1 ? ' disabled' : ''}>−</button><output class="${dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''}">${v}</output><button data-inc="${p.id}" data-by="1" aria-label="${esc(shortOf(p.id))} one more"${v >= maxGross(x.par, x.s) ? ' disabled' : ''}>+</button></div></div>`; }).join('')}</div>
+    <div class="small muted" style="text-align:center">Gross scores. Max is net double bogey. Colors show net score.</div>
+    <div class="row" style="justify-content:center"><button class="btn big" id="scSave" data-date="${date}">Save hole ${hole}</button></div>
+    <div class="small" id="scMsg" role="status" style="text-align:center"></div>
+    ${par === 3 ? `<section class="card" style="border:2px solid var(--gold)"><h2>Closest to the Pin · Hole ${hole}</h2>
+      <p class="small">${ctpW ? `Now closest: <b>${esc(nameOf(ctpW.id))}</b> (set by Group ${ctpW.g+1})` : 'Nobody yet.'}</p>
+      ${(() => { const el = P.filter(p => p.games?.ctp && p.H[hole-1].g != null && p.H[hole-1].g <= par);
+        return el.length ? `<div class="row"><select id="ctpWho">${el.map(p => `<option value="${esc(p.id)}">${esc(shortOf(p.id))} (${p.H[hole-1].g})</option>`).join('')}</select><button class="btn gold" id="ctpSet" data-date="${date}" data-h="${hole}" data-g="${gi}">Our player is closest</button>${ctpW && ctpW.g === gi ? `<button class="linkbtn danger" id="ctpClr" data-date="${date}" data-h="${hole}">Clear</button>` : ''}</div>`
+          : '<p class="small muted">Save this hole first. Only players in the CTP game who made par or better can win it.</p>'; })()}
+      <p class="small muted">Tap only if your player’s ball is closer than the current marker. It replaces the earlier group’s winner.</p></section>` : ''}
+    ${isLead() ? '<button class="linkbtn" id="otherG">Score another group</button>' : ''}</main>`;
+};
+
+/* ---- Live leaderboard: every game ---- */
+V.live = date => {
+  const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
+  watchLive(date);
+  const RG = roundGames(date), g = RG.games, me = S.prof?.pid, final = r.status === 'final';
+  const P = [...RG.P].sort((a,b) => b.pts - a.pts || b.thru - a.thru);
+  const tab = S.edit.lbTab || 'board', T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-lbtab="${k}">${n}</button>`;
+  let body = '';
+  if (tab === 'board') body = `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
+    ${P.map((p,i) => `<tr${p.id === me ? ' class="sel"' : ''}><td>${i+1}</td><td class="wrap">${esc(shortOf(p.id))}${p.final ? ' ✓' : ''}<div class="small muted">G${p.group+1} · ${p.tee ? esc(p.tee.name) : ''} · ${p.strokes ?? 0} str</div></td><td class="num">${p.thru === 18 ? 'F' : p.thru || '—'}</td><td class="num"><b>${p.pts}</b></td><td class="num ${p.diff == null ? '' : p.diff >= 0 ? 'up' : 'down'}">${p.diff == null ? '—' : (p.diff > 0 ? '+' : '') + p.diff}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved.</p>`;
+  if (tab === 'games') body = gamesHTML(RG, date);
+  if (tab === 'card') body = cardsHTML(RG, date);
+  return `<main>${back('#round/'+date,'Round')}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
+    <div class="muted">${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
+    <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>${body}
+    ${isLead() && !final ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
+    ${final ? `<a class="btn ghost" href="#report/${date}" style="margin-top:12px">Round report (PDF)</a>` : ''}</main>`;
+};
+function gamesHTML(RG, date){
+  const g = RG.games, nm = id => esc(shortOf(id)), sec = (t, sub, b) => `<section class="card"><h2>${t}</h2><div class="small muted" style="margin-top:-6px">${sub}</div>${b}</section>`;
+  const k = g.skins, c = g.champ, q = g.quota, ct = g.ctp, bl = g.blind, bd = g.birdie;
+  return sec('Skins', `${k.n} in · pot ${money(k.pot)} · net, par or better, ties carry over`,
+      `<div class="list">${Object.entries(k.wins).map(([id,u]) => `<div class="li"><div class="name">${nm(id)}</div><span class="small muted">${u} skin${u>1?'s':''}</span><b>${money(k.per*u)}</b></div>`).join('') || '<div class="small muted">No skins won yet.</div>'}</div>
+      <div class="small" style="margin-top:6px">${k.holes.filter(x => !x.pending).map(x => x.win ? `<b>${x.h}</b>: ${nm(x.win)}${x.u > 1 ? ` (${x.u})` : ''}` : `${x.h}: —`).join(' · ')}${k.carry && !k.done ? ` · carrying ${k.carry}` : ''}</div>`)
+    + sec('Champion of the Day', `${c.n} in · pot ${money(c.pot)} · most points, winner takes all`,
+      `<div class="list">${c.sorted.slice(0,3).map((p,i) => `<div class="li"><span class="medal">${i+1}</span><div class="name">${nm(p.id)}</div><span class="small muted">thru ${p.thru}</span><b>${p.pts}</b></div>`).join('') || '<div class="small muted">Nobody in yet.</div>'}</div>
+      ${c.done && c.winners.length ? `<div class="small">Winner: <b>${c.winners.map(nm).join(' & ')}</b>${c.tiedPts ? ' (tie broken by the hardest holes)' : ''} · ${money(c.pot / c.winners.length)}</div>` : ''}`)
+    + sec('Quota', `${q.n} in · pot ${money(q.pot)} · pays ${q.pc.join('/')}`,
+      `<div class="list">${q.places.map(pl => `<div class="li"><span class="medal">${pl.place}</span><div class="name">${pl.ids.map(nm).join(', ')}</div><span class="${pl.diff>=0?'up':'down'}">${pl.diff>0?'+':''}${pl.diff}</span><b>${money(pl.each)}</b></div>`).join('') || '<div class="small muted">Nobody in yet.</div>'}</div>`)
+    + sec('Closest to the Pin', `${ct.n} in · pot ${money(ct.pot)} · par or better · split across par 3s won`,
+      `<div class="list">${ct.p3.map(h => `<div class="li"><span class="small muted">Hole ${h}</span><div class="name">${ct.W[h] ? nm(ct.W[h].id) : '—'}</div><b>${ct.W[h] ? money(ct.each) : ''}</b></div>`).join('')}</div>`)
+    + sec('Blind Draw', `${bl.n} in · pot ${money(bl.pot)} · drawn with chips`,
+      `<div class="list">${bl.draws.map(d => `<div class="li"><span class="small muted">${d.label}</span><div class="name">${bl.W[d.k] ? nm(bl.W[d.k]) : '—'}</div><b>${money(d.amt)}</b></div>`).join('') || '<div class="small muted">Nobody in.</div>'}</div>`)
+    + sec('Birdie Pot (cash)', `${bd.n} in · pot ${money(bd.pot)} · natural birdies or better`,
+      `<div class="list">${bd.list.map(b => `<div class="li"><span class="small muted">Hole ${b.h}</span><div class="name">${nm(b.id)}</div><span class="small">${b.g - b.par <= -2 ? 'eagle' : 'birdie'}</span></div>`).join('') || '<div class="small muted">No natural birdies yet.</div>'}</div>
+      ${bd.list.length ? `<div class="small">${bd.list.length} birdie${bd.list.length>1?'s':''} · ${money(bd.each)} each${bd.done ? '' : ' so far'}</div>` : ''}`);
+}
+function cardsHTML(RG, date){
+  const G = pubGroups(date);
+  return G.map((grp, gi) => { const P = grp.ids.map(id => RG.by[id]).filter(Boolean); if (!P.length) return '';
+    const pars = P[0].H.map(x => x.par);
+    const row = (lab, f, cls='') => `<tr class="${cls}"><th>${lab}</th>${[0,1].map(n => P[0].H.slice(n*9, n*9+9).map((x,i) => `<td>${f(n*9+i)}</td>`).join('') + `<td><b>${n ? '' : ''}</b></td>`).join('')}</tr>`;
+    return `<section class="card" style="padding:12px"><h2>Group ${gi+1} · ${fmtTime(grp.time)}</h2><div class="tablewrap"><table class="card9"><thead><tr><th>Hole</th>${Array.from({length:18},(_,i) => `<th>${i+1}</th>${i === 8 ? '<th>Out</th>' : ''}`).join('')}<th>In</th><th>Pts</th></tr></thead><tbody>
+      <tr><th>Par</th>${pars.map((p,i) => `<td>${p}</td>${i === 8 ? `<td>${pars.slice(0,9).reduce((a,b)=>a+b,0)}</td>` : ''}`).join('')}<td>${pars.slice(9).reduce((a,b)=>a+b,0)}</td><td></td></tr>
+      ${P.map(p => `<tr><th class="wrap">${esc(shortOf(p.id))}</th>${p.H.map((x,i) => { const dd = x.g == null ? null : x.net - x.par; return `<td class="${dd == null ? '' : dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''}">${x.g ?? ''}${x.s ? '<sup>•</sup>' : ''}</td>${i === 8 ? `<td>${p.g9 || ''}</td>` : ''}`; }).join('')}<td>${p.gb9 || ''}</td><td><b>${p.pts}</b></td></tr>`).join('')}
+      </tbody></table></div><div class="small muted">• stroke hole · colors show net score</div></section>`; }).join('') || '<p class="muted">Pairings aren’t published.</p>';
+}
+
+/* ---- Finalize (leaders and the Game Coordinator) ---- */
+V.finalize = date => {
+  if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
+  const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
+  watchLive(date);
+  const RG = roundGames(date), g = RG.games, bl = g.blind, LV = liveOf(date);
+  const notDone = RG.P.filter(p => !p.done), notChecked = RG.P.filter(p => p.done && !p.final);
+  const opts = sel => `<option value="">— pick —</option>` + bl.players.map(p => `<option value="${esc(p.id)}"${sel === p.id ? ' selected' : ''}>${esc(shortOf(p.id))}</option>`).join('');
+  return `<main>${back('#live/'+date,'Leaderboard')}<div class="pagehead"><h1>Finalize</h1></div><div class="muted">${esc(r.courseName)} · ${fmtDay(date)}</div>
+    ${r.status === 'final' ? `<div class="banner">This round was finalized${r.finalBy ? ` by ${esc(r.finalBy)}` : ''}. Finalizing again replaces the results.</div>` : ''}
+    <section class="card"><h2>Blind Draw</h2><div class="small muted" style="margin-top:-6px">${bl.n} players · ${bl.draws.filter(d=>d.amt===10).length} draws at $10${bl.draws.some(d=>d.k==='sq') ? ' + Blind Squirrel at $5' : ''}</div>
+      ${bl.draws.map(d => `<label>${d.label} · ${money(d.amt)}<select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(LV.meta?.blind?.[d.k])}</select></label>`).join('') || '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
+    ${notDone.length ? `<div class="banner">Not finished: ${notDone.map(p => `${esc(shortOf(p.id))} (thru ${p.thru})`).join(', ')}. Finish or fix their scores first.</div>` : ''}
+    ${notChecked.length ? `<div class="banner">Not checked against the paper card: ${notChecked.map(p => esc(shortOf(p.id))).join(', ')}.</div>` : ''}
+    ${payoutsHTML(RG)}
+    <section class="card"><h2>Finalize the round</h2><p class="small">Saves the results to history, updates everyone’s quota (average of their last 3 rounds) and the Player of the Month race${S.gc?.pid ? ', and ends the Game Coordinator role' : ''}.</p>
+      <div class="row"><button class="btn" id="finGo" data-date="${date}"${notDone.length ? ' disabled' : ''}>Finalize round</button><span class="small" id="finMsg" role="status"></span></div></section></main>`;
+};
+function payoutsHTML(RG){
+  const T = RG.totals, nm = id => esc(nameOf(id)), toId = RG.payTo;
+  const handle = id => { const p = S.priv[id]; return p?.payHandle ? `${esc(p.payMethod || 'Zelle')} ${esc(p.payHandle)}` : ''; };
+  const sum = T.reduce((a,x) => a + x.zelle, 0), cash = T.reduce((a,x) => a + x.cash, 0);
+  return `<section class="card"><h2>Payouts</h2><div class="small muted" style="margin-top:-6px">Zelle ${money(sum)} · cash ${money(cash)}. Guest winnings go to the member who brought them.</div>
+    <div class="tablewrap"><table class="compact"><thead><tr><th>Player</th><th>Games</th><th class="num">Zelle</th><th class="num">Cash</th></tr></thead><tbody>
+    ${T.map(x => { const to = toId(x.id); return `<tr><td class="wrap">${nm(x.id)}${to !== x.id ? `<div class="small muted">pay ${esc(shortOf(to))}</div>` : ''}${isLead() && handle(to) ? `<div class="small muted">${handle(to)}</div>` : ''}</td><td class="wrap small">${Object.entries(x.g).map(([k,v]) => `${k.replace(' (cash)','')} ${money(v)}`).join(', ')}</td><td class="num">${x.zelle ? money(x.zelle) : ''}</td><td class="num">${x.cash ? money(x.cash) : ''}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">No winnings yet.</td></tr>'}
+    </tbody></table></div></section>`;
+}
+async function finalizeRound(date){
+  const r = S.rounds[date], RG = roundGames(date), by = shortName(S.me) || '', at = now(), month = date.slice(0,7);
+  const prev = S.hist[date]?.prev || {};
+  const b = writeBatch(fs);
+  const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, strokes:p.strokes ?? 0, won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
+  // quotas: average of the last 3 rounds (keep what they were before, so finalizing twice is safe)
+  const newPrev = {};
+  RG.P.filter(p => !p.guest && S.members[p.id]).forEach(p => { const m = S.members[p.id], base = prev[p.id] || { recent:m.recent || [], quota:m.quota ?? null };
+    newPrev[p.id] = base; const recent = [p.pts, ...(base.recent || [])].slice(0,3);
+    const quota = recent.length >= 3 ? Math.round(recent.reduce((a,b) => a + b, 0) / 3) : base.quota;
+    b.set(doc(fs, 'members/'+p.id), { recent, quota, by, at }, { merge:true }); });
+  const games = clean({ skins:{ pot:RG.games.skins.pot, holes:RG.games.skins.holes.filter(x => x.win).map(x => ({ h:x.h, id:x.win, u:x.u })), per:RG.games.skins.per },
+    champ:{ pot:RG.games.champ.pot, winners:RG.games.champ.winners }, quota:{ pot:RG.games.quota.pot, places:RG.games.quota.places },
+    ctp:{ pot:RG.games.ctp.pot, W:RG.games.ctp.W, each:RG.games.ctp.each }, blind:{ draws:RG.games.blind.draws, W:RG.games.blind.W },
+    birdie:{ pot:RG.games.birdie.pot, list:RG.games.birdie.list, each:RG.games.birdie.each } });
+  const payouts = RG.totals.map(t => ({ id:t.id, name:nameOf(t.id), payTo:RG.payTo(t.id), g:t.g, zelle:t.zelle, cash:t.cash }));
+  b.set(doc(fs, 'history/'+date), clean({ course:r.courseName, players, games, payouts, prev:{ ...prev, ...newPrev }, final:true, by, at }));
+  // Player of the Month race, rebuilt from this month's results (members only)
+  // the month's race = what came over from the old app (base) + rounds finalized here
+  const st = S.standings?.month === month ? S.standings : null, base = st ? (st.base || st.rows || []) : [];
+  const rows = Object.fromEntries(base.map(x => [x.pid, { pid:x.pid, over:x.over, rounds:x.rounds }]));
+  const H = { ...S.hist, [date]:{ date, players, final:true } };
+  Object.values(H).filter(h => h.date.startsWith(month) && h.final).forEach(h => (h.players||[]).filter(x => !x.guest && x.pid && x.diff != null).forEach(x => { rows[x.pid] = rows[x.pid] || { pid:x.pid, over:0, rounds:0 }; rows[x.pid].over += x.diff; rows[x.pid].rounds++; }));
+  b.set(doc(fs, 'settings/standings'), clean({ month, base, rows:Object.values(rows), by, at }));
+  b.set(doc(fs, 'rounds/'+date), { status:'final', finalBy:by, finalAt:at }, { merge:true });
+  if (S.gc?.pid) b.delete(doc(fs, 'settings/gc'));
+  await b.commit();
+  logChange('rounds/'+date, { status:r.status || 'open' }, { status:'final' });
+}
+
+/* ---- Round report: print or save as PDF ---- */
+V.report = date => {
+  const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
+  watchLive(date);
+  const RG = roundGames(date), P = [...RG.P].sort((a,b) => b.pts - a.pts);
+  return `<main class="report">${back('#live/'+date,'Results')}<div class="row noprint"><button class="btn" id="printRep">Save as PDF / Print</button></div>
+    <div class="rephead"><img src="fpg-logo.jpg" alt="" width="64" height="64"><div><h1>Florida Players Group · Round Report</h1><div>${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</div><div class="small muted">${MOTTO}${r.finalBy ? ` · finalized by ${esc(r.finalBy)}` : ''}</div></div></div>
+    <h2>Results</h2><table class="compact"><thead><tr><th>#</th><th>Player</th><th>Tee</th><th class="num">Gross</th><th class="num">Pts</th><th class="num">Quota</th><th class="num">+/−</th></tr></thead><tbody>
+    ${P.map((p,i) => `<tr><td>${i+1}</td><td>${esc(nameOf(p.id))}</td><td>${p.tee ? esc(p.tee.name) : ''}</td><td class="num">${p.gross}</td><td class="num">${p.pts}</td><td class="num">${p.quota ?? '—'}</td><td class="num">${p.diff == null ? '' : (p.diff>0?'+':'') + p.diff}</td></tr>`).join('')}</tbody></table>
+    <h2>Games</h2>${gamesHTML(RG, date)}
+    ${payoutsHTML(RG)}</main>`;
+};
+
+/* ---- actions ---- */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const date = b.dataset.date || S.arg.split('/')[0];
+  if (b.dataset.pickg != null){ S.edit.scoreG = +b.dataset.pickg; S.edit.hole = null; S.edit.draft = null; render(); return; }
+  if (b.dataset.lbtab){ S.edit.lbTab = b.dataset.lbtab; render(); return; }
+  if (b.dataset.inc){ const D = S.edit.draft; if (!D) return; const RG = roundGames(D.d), x = RG.by[b.dataset.inc].H[D.h-1];
+    D.v[b.dataset.inc] = Math.max(1, Math.min(maxGross(x.par, x.s), D.v[b.dataset.inc] + +b.dataset.by)); render(); return; }
+  switch (b.id){
+    case 'claimScore': { const gi = +b.dataset.g, cur = liveOf(date).groups[gi]?.scorer;
+      if (cur && cur !== S.prof?.pid && !await ask(`${nameOf(cur)} is scoring this group. Take over?`)) return;
+      try{ await setDoc(doc(fs, `live/${date}/groups/${gi}`), { scorer:S.prof.pid, by:shortName(S.me)||'', at:now() }); S.edit.scoreG = gi; }catch(err){ alert(noWrite); } return; }
+    case 'leadScore': S.edit.scoreAs = +b.dataset.g; render(); return;
+    case 'otherG': S.edit.scoreG = -1; S.edit.scoreAs = null; S.edit.hole = null; S.edit.draft = null; render(); return;
+    case 'scSave': { const D = S.edit.draft, LV = liveOf(date), gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid); say('scMsg','Saving…');
+      try{ const bt = writeBatch(fs);
+        Object.entries(D.v).forEach(([id, v]) => { const c = LV.cards[id] || {}, holes = { ...(c.holes||{}), [D.h]:v }, upd = { holes, group:gi, by:shortName(S.me)||'', at:now() };
+          if (D.h <= 9 && c.v9 && c.holes?.[D.h] !== v) upd.v9 = false; if (c.final && c.holes?.[D.h] !== v) upd.final = false;
+          bt.set(doc(fs, `live/${date}/cards/${id}`), upd, { merge:true }); });
+        await bt.commit(); const h = D.h, RG = roundGames(date), par3 = RG.by[Object.keys(D.v)[0]].H[h-1].par === 3;
+        if (!par3 && h < 18) S.edit.hole = h + 1; S.edit.draft = null; render(); say('scMsg', `Hole ${h} saved.${par3 ? ' Closest to the pin below.' : ''}`);
+      }catch(err){ say('scMsg', err?.code === 'permission-denied' ? 'Only this group’s app scorer can save. Tap “Take over scoring” if that’s you now.' : noWrite); } return; }
+    case 'okF9': case 'okB9': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), ids = pubGroups(date)[gi].ids, bt = writeBatch(fs);
+      ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), b.id === 'okF9' ? { v9:true } : { v9:true, final:true, finalBy:shortName(S.me)||'', finalAt:now() }, { merge:true }));
+      try{ await bt.commit(); if (b.id === 'okF9') S.edit.hole = 10; render(); }catch(err){ alert(noWrite); } return; }
+    case 'reopen': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), bt = writeBatch(fs);
+      pubGroups(date)[gi].ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), { final:false }, { merge:true }));
+      try{ await bt.commit(); }catch(err){ alert(noWrite); } return; }
+    case 'ctpSet': { const id = $('#ctpWho').value, h = b.dataset.h, cur = liveOf(date).meta?.ctp?.[h];
+      if (cur && cur.id !== id && !await ask(`Replace ${nameOf(cur.id)} as closest on hole ${h}?`)) return;
+      try{ await setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true }); say('scMsg', `${shortOf(id)} is closest on hole ${h}.`); }catch(err){ alert(noWrite); } return; }
+    case 'ctpClr': { const m = { ...(liveOf(date).meta?.ctp || {}) }; delete m[b.dataset.h];
+      try{ await setDoc(doc(fs, `live/${date}`), { ctp:m }, { mergeFields:['ctp'] }); }catch(err){ alert(noWrite); } return; }
+    case 'finGo': if (!await ask('Finalize this round? Quotas and standings will update.')) return; say('finMsg','Finalizing…');
+      try{ await finalizeRound(date); location.hash = '#report/'+date; }catch(err){ say('finMsg', 'Couldn’t finalize: ' + (err?.code || err?.message || 'error')); } return;
+    case 'printRep': window.print(); return;
+  }
+});
+document.addEventListener('change', async e => {
+  if (e.target.id === 'holeSel'){ S.edit.hole = +e.target.value; S.edit.draft = null; render(); return; }
+  const s = e.target.closest('.blindSel'); if (!s) return;
+  try{ await setDoc(doc(fs, `live/${s.dataset.date}`), { blind:{ [s.dataset.k]: s.value || null } }, { merge:true }); }catch(err){ alert(noWrite); }
+});
+
 /* ---------- router + render ---------- */
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
+const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
-window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; render(); window.scrollTo(0,0); });
 let rendering = false;
 function render(){
   if (!S.user || rendering) return;
