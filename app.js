@@ -1152,7 +1152,7 @@ V.finalize = date => {
     ${r.status === 'final' ? `<div class="banner">This round was finalized${r.finalBy ? ` by ${esc(r.finalBy)}` : ''}. Finalizing again replaces the results.</div>` : ''}
     <section class="card"><h2>Blind Draw</h2><div class="small muted" style="margin-top:-6px">${bl.n} players · ${bl.draws.filter(d=>d.amt===10).length} draws at $10${bl.draws.some(d=>d.k==='sq') ? ' + Blind Squirrel at $5' : ''} · one win per player</div>
       ${dupes.length ? `<div class="banner">${dupes.map(id => esc(shortOf(id))).join(', ')} won more than one draw. Each player can win only once. Fix the draws before finalizing.</div>` : ''}
-      ${bl.draws.map(d => `<label>${d.label} · ${money(d.amt)}<select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(BW[d.k], d.k)}</select></label>`).join('') || '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
+      ${bl.draws.length ? `<div class="blindList">${bl.draws.map(d => `<label class="blindRow"><span><b>${d.label}</b><small>${money(d.amt)}</small></span><select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(BW[d.k], d.k)}</select></label>`).join('')}</div>` : '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
     ${notDone.length ? `<div class="banner">Not finished: ${notDone.map(p => `${esc(shortOf(p.id))} (thru ${p.thru})`).join(', ')}. Finish or fix their scores first.</div>` : ''}
     ${notChecked.length ? `<div class="banner">Not checked against the paper card: ${notChecked.map(p => esc(shortOf(p.id))).join(', ')}.</div>` : ''}
     ${payoutsHTML(RG)}

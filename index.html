@@ -405,12 +405,16 @@ td.wrap{white-space:normal}
 .report h2{margin-top:18px}
 @media print{#tabs,.noprint,.report > a.small{display:none!important}body,main{background:#fff!important;color:#000!important}.card{box-shadow:none!important;border:1px solid #ccc;break-inside:avoid}main.report{padding-bottom:0}}
 .report table{font-size:13px}
+.blindList{display:grid;gap:10px;margin-top:12px}
+.blindRow{display:grid;grid-template-columns:7.5em 1fr;align-items:center;gap:12px;padding:10px 12px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface);margin:0}
+.blindRow span b{display:block;font-size:16px}.blindRow span small{color:var(--muted);font-size:13px}
+.blindRow select{width:100%;min-height:48px;font-size:16px;margin:0}
 </style>
 </head>
 <body class="gated">
 <div id="gate" class="gate"><div class="gbox"><img src="fpg-logo.jpg" alt="" class="glogo"><p class="muted">Loading…</p></div></div>
 <div class="app"><div id="view"></div></div>
 <nav id="tabs" class="tabbar" aria-label="Main"></nav>
-<script type="module" src="app.js?v=20261215220054"></script>
+<script type="module" src="app.js?v=20261216152219"></script>
 </body>
 </html>
