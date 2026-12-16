@@ -437,7 +437,7 @@ const dow = date => new Date(date + 'T12:00:00Z').getUTCDay();
 const defaultDeadline = date => etMs(addDays(date, -((dow(date) + 3) % 7 || 7)), 12, 0);   // the Thursday before, 12:00 PM
 const defaultPayBy = date => etMs(addDays(date, -((dow(date) + 2) % 7 || 7)), 15, 0);      // the Friday before, 3:00 PM
 const todayET = () => new Intl.DateTimeFormat('en-CA', { timeZone:TZ }).format(new Date());
-const isPractice = d => String(d || '').endsWith('-practice');
+const isPractice = d => String(d || '').includes('-practice');
 const fmtDay = (date, o = { weekday:'short', month:'short', day:'numeric' }) => new Date(String(date).slice(0,10) + 'T12:00:00').toLocaleDateString('en-US', o);
 const fmtWhen = ms => new Date(ms).toLocaleString('en-US', { timeZone:TZ, weekday:'short', hour:'numeric', minute:'2-digit' }).replace(':00','');
 const fmtTime = t => { if (!t) return ''; const [h,m] = t.split(':').map(Number); return `${(h % 12) || 12}:${String(m).padStart(2,'0')} ${h < 12 ? 'AM' : 'PM'}`; };
@@ -765,7 +765,7 @@ V.pmonth = pid => {
 };
 
 /* ---- Practice round: try scoring with made-up players, nothing real changes ---- */
-const practiceKey = () => todayET() + '-practice';
+const practiceKey = () => todayET() + '-practice-' + Date.now().toString(36);   // a fresh key every time, so an old practice round can never leak in
 function practiceCard(){
   if (!isLead()) return '';
   const pr = Object.values(S.rounds).find(r => isPractice(r.date));
@@ -775,6 +775,9 @@ function practiceCard(){
     <div class="row"><select id="pracCourse">${sortedCourses().filter(c => c.regular).map(c => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select><button class="btn" id="pracGo">Start practice round</button></div><div class="small" id="pracMsg" role="status"></div></section>`;
 }
 async function startPractice(){
+  // clear out any earlier practice rounds first
+  for (const r of Object.values(S.rounds).filter(r => isPractice(r.date))){ try{ await deletePractice(r.date); }catch(e){} }
+  S.edit.hole = null; S.edit.draft = null; S.edit.scoreG = null; S.edit.scoreAs = null;
   const key = practiceKey(), c = S.courses[$('#pracCourse').value], me = S.prof?.pid, by = shortName(S.me)||'', at = now();
   const others = Object.keys(S.members).filter(id => id !== me && S.members[id].active !== false).sort(() => Math.random() - .5).slice(0, 7);
   const ids = [me, ...others].filter(Boolean), all = { skins:true, champ:true, quota:true, ctp:true, blind:true, birdie:true };
