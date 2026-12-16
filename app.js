@@ -536,10 +536,11 @@ function standingsCard(){
   const rows = [...s.rows].sort((a,b) => b.over - a.over || b.rounds - a.rounds), mi = rows.findIndex(x => x.pid === S.prof?.pid);
   const label = new Date(s.month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long' });
   const lead = rows.find(x => x.rounds >= 3);
-  const li = (x,i) => `<div class="li"${x.rounds<3?' style="opacity:.7"':''}><span class="medal">${i+1}</span><div class="name">${esc(x.pid ? nameOf(x.pid) : x.name)}</div><span class="small muted">${x.rounds} rd${x.rounds>1?'s':''}</span><span class="${x.over>=0?'up':'down'}" style="min-width:34px;text-align:right">${x.over>0?'+':''}${x.over}</span></div>`;
+  const li = (x,i) => `<a class="li" href="#pmonth/${esc(x.pid)}"${x.rounds<3?' style="opacity:.7"':''}><span class="medal">${i+1}</span><div class="name">${esc(x.pid ? nameOf(x.pid) : x.name)}</div><span class="small muted">${x.rounds} rd${x.rounds>1?'s':''}</span><span class="${x.over>=0?'up':'down'}" style="min-width:34px;text-align:right">${x.over>0?'+':''}${x.over}</span></a>`;
   return card(`Player of the Month · ${label}`, `<div class="list">${rows.slice(0,5).map(li).join('')}</div>
     ${mi >= 5 ? `<div class="small" style="margin-top:6px">You: ${mi+1}th · ${rows[mi].over>0?'+':''}${rows[mi].over} · ${rows[mi].rounds} rd${rows[mi].rounds>1?'s':''}</div>` : ''}
-    <div class="small muted" style="margin-top:6px">Total over quota for the month. Members need 3 rounds to win. ${lead ? `Leading with 3+: <b>${esc(lead.pid ? nameOf(lead.pid) : lead.name)}</b> ${lead.over>0?'+':''}${lead.over}.` : 'Nobody has 3 rounds yet.'}</div>`, 'stand');
+    <div class="small muted" style="margin-top:6px">Total over quota for the month. Members need 3 rounds to win. ${lead ? `Leading with 3+: <b>${esc(lead.pid ? nameOf(lead.pid) : lead.name)}</b> ${lead.over>0?'+':''}${lead.over}.` : 'Nobody has 3 rounds yet.'}</div>
+    <a class="btn ghost" href="#standings" style="margin-top:10px">Full standings &amp; scorecards</a>`, 'stand');
 }
 function potmCard(){
   const p = S.potm; if (!p || !(p.winners||[]).length) return '';
@@ -693,10 +694,75 @@ V.past = date => {
   const P = [...(H.players||[])].sort((a,b) => b.pts - a.pts);
   return `<main>${back('#schedule','Schedule')}<div class="pagehead"><h1>${esc(H.course)}</h1></div><div class="muted">${fmtDay(date,{weekday:'long',month:'long',day:'numeric'})}</div>
     <div class="tablewrap"><table><thead><tr><th>Player</th><th class="num">Pts</th><th class="num">Quota</th><th class="num">+/−</th><th class="num">Won</th></tr></thead><tbody>
-    ${P.map(x => `<tr${x.pid===S.prof?.pid?' class="sel"':''}><td class="wrap">${esc(x.pid ? nameOf(x.pid) : x.name)}${x.guest ? ' <span class="small muted">(guest)</span>' : ''}</td><td class="num">${x.pts}</td><td class="num">${x.guest ? '—' : x.quota}</td><td class="num ${x.diff>=0?'up':'down'}">${x.guest ? '' : (x.diff>0?'+':'')+x.diff}</td><td class="num">${x.won ? money(x.won) : ''}</td></tr>`).join('')}
-    </tbody></table></div><p class="small muted">From the previous FPG app. Only groups whose scores were saved there are listed.</p></main>`;
+    ${P.map(x => `<tr data-sco="${esc(x.pid || x.name)}" data-scod="${date}" tabindex="0" style="cursor:pointer"${x.pid===S.prof?.pid?' class="sel"':''}><td class="wrap">${esc(x.pid ? nameOf(x.pid) : x.name)}${x.guest ? ' <span class="small muted">(guest)</span>' : ''}</td><td class="num">${x.pts}</td><td class="num">${x.guest ? '—' : x.quota}</td><td class="num ${x.diff>=0?'up':'down'}">${x.guest ? '' : (x.diff>0?'+':'')+x.diff}</td><td class="num">${x.won ? money(x.won) : ''}</td></tr>`).join('')}
+    </tbody></table></div><p class="small muted">Tap a player for their scorecard.</p></main>`;
 };
 V.tees = () => `<main>${back()}<div class="pagehead"><h1>Your tees</h1></div>${S.me ? teesTable(sortedCourses().filter(c => c.regular)) : ''}</main>`;
+
+
+/* ---- Player scorecard pop-up (leaderboard, results, standings) — like the 3G app ---- */
+S.scOpen = null;
+function scData(date, id){
+  const r = S.rounds[date], LV = S.live?.[date];
+  if (r && LV && LV.cards?.[id]?.holes && Object.keys(LV.cards[id].holes).length){
+    const RG = roundGames(date), p = RG.by[id]; if (p) return { name:nameOf(id), course:r.courseName, tee:p.tee?.name, strokes:p.strokes, index:p.index,
+      H:p.H.map(x => ({ par:x.par, g:x.g, p:x.p, s:x.s })), pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, thru:p.thru };
+  }
+  const h = S.hist[date], x = h && (h.players||[]).find(q => (q.pid || q.name) === id || q.pid === id);
+  if (!x) return null;
+  let pars = x.pars;
+  if (!pars){ const c = Object.values(S.courses).find(c => c.name === h.course || (h.course||'').startsWith(c.name.split(' ')[0])); const m = S.members[x.pid] || {};
+    const t = c && (x.tee ? (c.tees||[]).find(t => t.name === x.tee && (t.gender||'M') === (m.gender||'M')) : null) || (c && myTee(c, m)); pars = t?.pars; }
+  const H = (x.holes || []).map((v,i) => ({ par:pars?.[i], g:v?.g ?? null, p:v?.p ?? null, s:v?.s || 0 }));
+  return { name: x.pid ? nameOf(x.pid) : x.name, course:h.course, tee:x.tee, strokes:x.strokes, index:x.index, H, pts:x.pts, gross:x.gross ?? (H.length ? H.reduce((a,b) => a + (b.g||0), 0) : null), quota:x.quota, diff:x.diff, group:x.group, thru:H.filter(q => q.g != null).length };
+}
+function scModal(){
+  const o = S.scOpen; if (!o) return '';
+  const d = scData(o.d, o.id); if (!d) return '';
+  const tile = (l,v,st='') => `<div><span>${l}</span><b style="${st}">${v}</b></div>`;
+  const has = d.H.length && d.H.some(x => x.g != null);
+  // colour by net result; points say it directly (4 eagle, 3 birdie, 2 par, 1 bogey, 0 double+)
+  const cls = x => { if (x.g == null) return ''; const dd = x.p != null ? 2 - x.p : x.par ? x.g - (x.s||0) - x.par : null; if (dd == null) return ''; return dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''; };
+  const cell = (x,i) => `<div>H${i+1}${x.par ? ` · P${x.par}` : ''}<b class="${cls(x)}">${x.g ?? '·'}${x.s ? '<sup>•</sup>' : ''}</b><em>${x.p != null ? x.p + (x.p === 1 ? ' pt' : ' pts') : ''}</em></div>`;
+  const nine = (a,b) => { const S9 = d.H.slice(a,b); const pr = S9.reduce((t,x) => t + (x.par||0), 0), g = S9.reduce((t,x) => t + (x.g||0), 0), pt = S9.reduce((t,x) => t + (x.p||0), 0);
+    return `<div class="sum">${a ? 'IN' : 'OUT'}${pr ? ` · P${pr}` : ''}<b>${g || '·'}</b><em>${pt} pts</em></div>`; };
+  const parTot = d.H.reduce((t,x) => t + (x.par||0), 0);
+  return `<div class="scm" id="scm" role="dialog" aria-modal="true" aria-label="${esc(d.name)} scorecard"><div class="box">
+    <div class="hd"><div><b>${esc(d.name)}</b><small>${fmtDay(o.d,{weekday:'short',month:'short',day:'numeric',year:'numeric'})} · ${esc(d.course||'')}${d.tee ? ` · ${esc(d.tee)}` : ''}</small></div><button class="x" id="scmX" aria-label="Close">×</button></div>
+    <div class="tl">${tile('Points', d.pts ?? '—')}${tile('Gross', d.gross || '—')}${tile('Quota', d.quota ?? '—')}${tile('+/− Quota', d.diff == null ? '—' : (d.diff > 0 ? '+' : '') + d.diff, d.diff == null ? '' : `color:${d.diff < 0 ? '#c62828' : 'var(--green-2)'}`)}${tile('Group', d.group ?? '—')}</div>
+    ${d.index != null || d.strokes != null ? `<div class="small muted" style="padding:6px 16px 0">${d.index != null ? `Index ${d.index}` : ''}${d.strokes != null ? ` · ${d.strokes} strokes (• stroke hole)` : ''}</div>` : ''}
+    ${has ? `<div class="small" style="padding:8px 16px 4px;font-weight:800;color:var(--muted)">HOLE BY HOLE</div>
+      <div class="hg">${d.H.slice(0,9).map((x,i) => cell(x,i)).join('')}${nine(0,9)}${d.H.slice(9).map((x,i) => cell(x,i+9)).join('')}${nine(9,18)}</div>
+      <div class="tot"><span>TOTAL${parTot ? ` · Par ${parTot}` : ''}</span><b>${d.gross} <small>gross</small> · ${d.pts} <small>pts</small></b></div>
+      ${parTot ? '' : '<div class="small muted" style="padding:6px 16px">This course’s pars aren’t in the app yet, so par and colors aren’t shown.</div>'}`
+      : '<div class="small muted" style="padding:12px 16px">Hole-by-hole scores weren’t kept for this round. Only the totals came over from the old app.</div>'}
+    <div style="height:14px"></div></div></div>`;
+}
+document.addEventListener('click', e => {
+  const r = e.target.closest('[data-sco]'); if (r){ S.scOpen = { d:r.dataset.scod, id:r.dataset.sco }; render(); return; }
+  if (S.scOpen && (e.target.id === 'scm' || e.target.closest('#scmX'))){ S.scOpen = null; render(); }
+});
+document.addEventListener('keydown', e => { if (S.scOpen && e.key === 'Escape'){ S.scOpen = null; render(); }
+  else if (e.key === 'Enter' && e.target.dataset?.sco) e.target.click(); });
+addEventListener('hashchange', () => { S.scOpen = null; });
+
+/* ---- Player of the Month: full standings, and each player's rounds this month ---- */
+const monthRounds = (month, pid) => Object.values(S.hist).filter(h => h.date.startsWith(month)).map(h => ({ date:h.date, course:h.course, x:(h.players||[]).find(q => q.pid === pid) })).filter(r => r.x).sort((a,b) => a.date.localeCompare(b.date));
+V.standings = () => {
+  const s = S.standings; if (!s) return `<main>${back()}<p class="muted">No standings yet.</p></main>`;
+  const rows = [...(s.rows||[])].sort((a,b) => b.over - a.over || b.rounds - a.rounds), label = new Date(s.month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long', year:'numeric' });
+  return `<main>${back()}<div class="pagehead"><h1>Player of the Month</h1></div><div class="muted">${label} · total over quota · 3 rounds to win</div>
+    <section class="card list" style="padding:6px 14px">${rows.map((x,i) => `<a class="li" href="#pmonth/${esc(x.pid)}"${x.rounds<3?' style="opacity:.7"':''}><span class="medal">${i+1}</span><div class="name">${esc(nameOf(x.pid))}</div><span class="small muted">${x.rounds} rd${x.rounds>1?'s':''}</span><span class="${x.over>=0?'up':'down'}" style="min-width:34px;text-align:right">${x.over>0?'+':''}${x.over}</span></a>`).join('')}</section>
+    <p class="small muted">Tap a player to see their rounds and scorecards.</p></main>`;
+};
+V.pmonth = pid => {
+  const s = S.standings, month = s?.month || todayET().slice(0,7), R = monthRounds(month, pid), row = (s?.rows||[]).find(x => x.pid === pid);
+  const label = new Date(month + '-15T12:00:00').toLocaleDateString('en-US', { month:'long' });
+  return `<main>${back('#standings','Standings')}<div class="pagehead"><h1>${esc(nameOf(pid))}</h1></div><div class="muted">${label}${row ? ` · ${row.over>0?'+':''}${row.over} over quota · ${row.rounds} round${row.rounds>1?'s':''}` : ''}</div>
+    <section class="card list" style="padding:6px 14px">${R.map(r => `<button class="li" data-sco="${esc(pid)}" data-scod="${r.date}" style="width:100%;text-align:left;background:none;border:0;cursor:pointer;color:inherit"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div class="name">${esc(r.course)}<div class="small muted">${r.x.pts} pts · quota ${r.x.quota ?? '—'}</div></div><span class="${r.x.diff>=0?'up':'down'}">${r.x.diff == null ? '' : (r.x.diff>0?'+':'') + r.x.diff}</span></button>`).join('') || '<p class="muted small">No rounds on file this month.</p>'}</section>
+    ${row && R.length && R.reduce((a,r) => a + (r.x.diff||0), 0) !== row.over ? '<p class="small muted">Some of this month’s rounds came over from the old app as totals only, so the list may not add up to the standings exactly.</p>' : ''}
+    <p class="small muted">Tap a round to see the scorecard.</p></main>`;
+};
 
 /* ---- Practice round: try scoring with made-up players, nothing real changes ---- */
 const practiceKey = () => todayET() + '-practice';
@@ -1028,8 +1094,8 @@ V.live = date => {
   const tab = S.edit.lbTab || 'board', T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-lbtab="${k}">${n}</button>`;
   let body = '';
   if (tab === 'board') body = `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
-    ${P.map((p,i) => `<tr${p.id === me ? ' class="sel"' : ''}><td>${i+1}</td><td class="wrap">${esc(shortOf(p.id))}${p.final ? ' ✓' : ''}<div class="small muted">G${p.group+1} · ${p.tee ? esc(p.tee.name) : ''} · ${p.strokes ?? 0} str</div></td><td class="num">${p.thru === 18 ? 'F' : p.thru || '—'}</td><td class="num"><b>${p.pts}</b></td><td class="num ${p.diff == null ? '' : p.diff >= 0 ? 'up' : 'down'}">${p.diff == null ? '—' : (p.diff > 0 ? '+' : '') + p.diff}</td></tr>`).join('')}</tbody></table></div>
-    <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved.</p>`;
+    ${P.map((p,i) => `<tr data-sco="${esc(p.id)}" data-scod="${date}" tabindex="0" style="cursor:pointer"${p.id === me ? ' class="sel"' : ''}><td>${i+1}</td><td class="wrap">${esc(shortOf(p.id))}${p.final ? ' ✓' : ''}<div class="small muted">G${p.group+1} · ${p.tee ? esc(p.tee.name) : ''} · ${p.strokes ?? 0} str</div></td><td class="num">${p.thru === 18 ? 'F' : p.thru || '—'}</td><td class="num"><b>${p.pts}</b></td><td class="num ${p.diff == null ? '' : p.diff >= 0 ? 'up' : 'down'}">${p.diff == null ? '—' : (p.diff > 0 ? '+' : '') + p.diff}</td></tr>`).join('')}</tbody></table></div>
+    <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved. Tap a player for their scorecard.</p>`;
   if (tab === 'games') body = gamesHTML(RG, date);
   if (tab === 'card') body = cardsHTML(RG, date);
   return `<main>${back('#round/'+date,'Round')}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
@@ -1101,7 +1167,7 @@ async function finalizeRound(date){
   const r = S.rounds[date], RG = roundGames(date), by = shortName(S.me) || '', at = now(), month = date.slice(0,7);
   const prev = S.hist[date]?.prev || {};
   const b = writeBatch(fs);
-  const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, index:p.index ?? null, strokes:p.strokes ?? 0, won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
+  const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, index:p.index ?? null, strokes:p.strokes ?? 0, pars:p.H.map(x => x.par || null), holes:p.H.map(x => ({ g:x.g, p:x.p ?? null, s:x.s || 0 })), won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
   // quotas: average of the last 3 rounds (keep what they were before, so finalizing twice is safe)
   const newPrev = {};
   RG.P.filter(p => !p.guest && S.members[p.id]).forEach(p => { const m = S.members[p.id], base = prev[p.id] || { recent:m.recent || [], quota:m.quota ?? null };
@@ -1206,7 +1272,7 @@ document.addEventListener('change', async e => {
 
 /* ---------- router + render ---------- */
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
+const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
 window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; render(); window.scrollTo(0,0); });
 let rendering = false;
@@ -1215,7 +1281,7 @@ function render(){
   const a = document.activeElement, keep = a && a.id === 'mq' ? { id:'mq', pos:a.selectionStart } : null;
   if (a && a.closest && a.closest('form') && a.tagName !== 'BUTTON' && !keep) return;   // don't redraw under someone typing in a form
   rendering = true;
-  $('#view').innerHTML = V[S.view](S.arg);
+  $('#view').innerHTML = V[S.view](S.arg) + scModal();
   const cur = TAB_OF[S.view] || S.view;
   $('#tabs').innerHTML = `<div class="in">${TABS.filter(t => t[0] !== 'admin' || isLead()).map(([k,l,d]) => `<a href="#${k}"${cur===k?' aria-current="page"':''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>${l}</a>`).join('')}</div>`;
   $('#tabs .in').style.gridTemplateColumns = `repeat(${isLead()?5:4},1fr)`;
