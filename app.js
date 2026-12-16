@@ -326,6 +326,7 @@ V.admin = () => {
   if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
   const tile = (href, t, s) => `<a class="tile" href="${href}"><b>${t}</b><span>${s}</span></a>`;
   return `<main><div class="pagehead"><h1>Admin</h1></div><div class="tiles">
+    ${isLeaderRole() ? tile('#indexes','Handicap indexes','Update this week’s GHIN indexes') : ''}
     ${tile('#payments','Payment handles','Who gets paid where')}
     ${isAdmin() ? tile('#gc','Game Coordinator','Assign or remove') : ''}
     ${isLeaderRole() ? tile('#members','Members','Add, edit, logins') : ''}
@@ -339,6 +340,26 @@ V.admin = () => {
     ${S.gc?.pid ? `<div style="margin-top:6px">${esc(shortName(S.members[S.gc.pid]))} · <span class="muted">Game Coordinator (${esc(S.gc.label||'')})</span></div>` : ''}</section></main>`;
 };
 
+V.indexes = () => {
+  if (!isLeaderRole()) return `<main><p class="muted">Leaders only.</p></main>`;
+  const M = Object.entries(S.members).filter(([,m]) => m.active !== false).sort((a,b) => (a[1].last||'').localeCompare(b[1].last||''));
+  return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>Handicap indexes</h1></div>
+    <p class="small">GHIN is the source of truth. Type each member’s current Handicap Index and tap Save. Strokes everywhere update straight away for rounds that haven’t started. Once a player’s first hole is saved, that round keeps the index it started with, so later changes never alter a round in progress or a past result.</p>
+    <form id="idxForm" class="form"><div class="tablewrap"><table class="compact"><thead><tr><th>Member</th><th>GHIN #</th><th class="num">Index</th><th>Updated</th></tr></thead><tbody>
+    ${M.map(([pid,m]) => `<tr><td class="wrap">${esc(shortName(m))}</td><td class="small">${m.ghin ? esc(m.ghin) : '<span class="muted">—</span>'}</td>
+      <td class="num"><input name="${esc(pid)}" type="text" inputmode="decimal" value="${m.index ?? ''}" style="width:70px;text-align:right" aria-label="${esc(shortName(m))} index"></td><td class="small muted">${m.indexAt ? fmtDay(m.indexAt.slice(0,10)) : ''}</td></tr>`).join('')}
+    </tbody></table></div><div class="row"><button class="btn" type="submit">Save changes</button><span class="small" id="idxMsg" role="status"></span></div></form></main>`;
+};
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'idxForm') return; e.preventDefault();
+  const f = new FormData(e.target), b = writeBatch(fs), by = shortName(S.me)||'', at = now(); let n = 0, bad = [];
+  for (const [pid, raw] of f.entries()){ const m = S.members[pid]; if (!m) continue; const v = String(raw).trim().replace('+','-');
+    if (v === '' ) continue; const x = +v; if (isNaN(x) || x < -10 || x > 54){ bad.push(shortName(m)); continue; }
+    const val = Math.round(x * 10) / 10; if (val === m.index) continue;
+    b.set(doc(fs, 'members/'+pid), { index:val, indexAt:at, by, at }, { merge:true }); logChange('members/'+pid, { index:m.index }, { index:val }); n++; }
+  if (bad.length){ say('idxMsg', 'Check: ' + bad.join(', ')); return; }
+  try{ await b.commit(); say('idxMsg', n ? `Saved ${n} change${n>1?'s':''}.` : 'No changes.'); }catch(err){ say('idxMsg', noWrite); }
+});
 V.payments = () => {
   if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
   const rows = sortedMembers().filter(m => m.active !== false).map(m => { const p = S.priv[m.pid] || {};
@@ -444,10 +465,11 @@ const shortOf = id => { const m = S.members[id]; if (m) return m.nick || `${m.fi
 // who's in, with their tee and strokes for that round
 function lineup(r){
   const su = suOf(r.date), c = courseOf(r), out = [];
+  const LC = (S.live && S.live[r.date]?.cards) || {}, idxOf = (id, cur) => LC[id]?.idx ?? cur;   // index is frozen on the card at the first saved hole
   Object.values(su.players).forEach(p => { const m = S.members[p.pid] || {}; const t = c ? (teesFor(c, m.gender||'M').find(x => x.key === p.tee) || myTee(c, { ...m, teePref:p.teeRole })) : null;
-    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, strokes:strokes(m.index, t), games:p.games||{}, paid:!!p.paid, at:p.at, host:null }); });
+    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, index:idxOf(p.pid, m.index), strokes:strokes(idxOf(p.pid, m.index), t), games:p.games||{}, paid:!!p.paid, at:p.at, host:null }); });
   Object.values(su.guests).forEach(g => { const t = c ? teesFor(c, g.gender||'M').find(x => x.key === g.tee) || teesFor(c, g.gender||'M')[0] : null;
-    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, strokes:strokes(g.index, t), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
+    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
   return out.sort((a,b) => (a.at||'').localeCompare(b.at||''));
 }
 const avatarRow = ids => `<div class="avatars">${ids.map(id => { const m = S.members[id]; return `<div class="avwrap"><div class="av sm">${esc(m ? initials(m) : 'G')}</div><span>${esc(shortOf(id))}</span></div>`; }).join('')}</div>`;
@@ -703,7 +725,7 @@ async function startPractice(){
 async function fillPractice(date){
   const RG = roundGames(date), b = writeBatch(fs), roll = () => [-1,0,0,0,1,1,1,2][Math.floor(Math.random()*8)];
   RG.P.forEach(p => { const holes = {}; p.H.forEach(x => { if (x.g == null) holes[x.h] = Math.max(2, Math.min(maxGross(x.par, x.s), x.par + x.s + roll())); });
-    if (Object.keys(holes).length) b.set(doc(fs, `live/${date}/cards/${p.id}`), { holes, group:p.group, v9:true, final:true }, { merge:true }); });
+    if (Object.keys(holes).length) b.set(doc(fs, `live/${date}/cards/${p.id}`), clean({ holes, group:p.group, v9:true, final:true, idx: liveOf(date).cards[p.id]?.idx ?? (p.index != null ? +p.index : undefined) }), { merge:true }); });
   await b.commit();
 }
 async function deletePractice(date){
@@ -1079,7 +1101,7 @@ async function finalizeRound(date){
   const r = S.rounds[date], RG = roundGames(date), by = shortName(S.me) || '', at = now(), month = date.slice(0,7);
   const prev = S.hist[date]?.prev || {};
   const b = writeBatch(fs);
-  const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, strokes:p.strokes ?? 0, won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
+  const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, index:p.index ?? null, strokes:p.strokes ?? 0, won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
   // quotas: average of the last 3 rounds (keep what they were before, so finalizing twice is safe)
   const newPrev = {};
   RG.P.filter(p => !p.guest && S.members[p.id]).forEach(p => { const m = S.members[p.id], base = prev[p.id] || { recent:m.recent || [], quota:m.quota ?? null };
@@ -1150,7 +1172,9 @@ document.addEventListener('click', async e => {
     case 'otherG': S.edit.scoreG = -1; S.edit.scoreAs = null; S.edit.hole = null; S.edit.draft = null; render(); return;
     case 'scSave': { const D = S.edit.draft, LV = liveOf(date), gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid); say('scMsg','Saving…');
       try{ const bt = writeBatch(fs);
+        const RG0 = roundGames(date);
         Object.entries(D.v).forEach(([id, v]) => { const c = LV.cards[id] || {}, holes = { ...(c.holes||{}), [D.h]:v }, upd = { holes, group:gi, by:shortName(S.me)||'', at:now() };
+          if (c.idx == null && RG0.by[id]?.index != null) upd.idx = +RG0.by[id].index;
           if (D.h <= 9 && c.v9 && c.holes?.[D.h] !== v) upd.v9 = false; if (c.final && c.holes?.[D.h] !== v) upd.final = false;
           bt.set(doc(fs, `live/${date}/cards/${id}`), upd, { merge:true }); });
         await bt.commit(); const h = D.h, RG = roundGames(date), par3 = RG.by[Object.keys(D.v)[0]].H[h-1].par === 3;
@@ -1182,7 +1206,7 @@ document.addEventListener('change', async e => {
 
 /* ---------- router + render ---------- */
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
+const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
 window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; render(); window.scrollTo(0,0); });
 let rendering = false;
