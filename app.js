@@ -1143,16 +1143,21 @@ V.finalize = date => {
   watchLive(date);
   const RG = roundGames(date), g = RG.games, bl = g.blind, LV = liveOf(date);
   const notDone = RG.P.filter(p => !p.done), notChecked = RG.P.filter(p => p.done && !p.final);
-  const opts = sel => `<option value="">— pick —</option>` + bl.players.map(p => `<option value="${esc(p.id)}"${sel === p.id ? ' selected' : ''}>${esc(shortOf(p.id))}</option>`).join('');
+  // one win per player: anyone already drawn in another draw is left off the list
+  const BW = LV.meta?.blind || {};
+  const opts = (sel, k) => { const taken = new Set(Object.entries(BW).filter(([kk,v]) => kk !== k && v && bl.draws.some(d => d.k === kk)).map(([,v]) => v));
+    return `<option value="">— pick —</option>` + bl.players.filter(p => !taken.has(p.id) || p.id === sel).map(p => `<option value="${esc(p.id)}"${sel === p.id ? ' selected' : ''}>${esc(shortOf(p.id))}</option>`).join(''); };
+  const dupes = bl.draws.map(d => BW[d.k]).filter(Boolean).filter((v,i,a) => a.indexOf(v) !== i);
   return `<main>${back('#live/'+date,'Leaderboard')}${practiceNote(date)}<div class="pagehead"><h1>Finalize</h1></div><div class="muted">${esc(r.courseName)} · ${fmtDay(date)}</div>
     ${r.status === 'final' ? `<div class="banner">This round was finalized${r.finalBy ? ` by ${esc(r.finalBy)}` : ''}. Finalizing again replaces the results.</div>` : ''}
-    <section class="card"><h2>Blind Draw</h2><div class="small muted" style="margin-top:-6px">${bl.n} players · ${bl.draws.filter(d=>d.amt===10).length} draws at $10${bl.draws.some(d=>d.k==='sq') ? ' + Blind Squirrel at $5' : ''}</div>
-      ${bl.draws.map(d => `<label>${d.label} · ${money(d.amt)}<select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(LV.meta?.blind?.[d.k])}</select></label>`).join('') || '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
+    <section class="card"><h2>Blind Draw</h2><div class="small muted" style="margin-top:-6px">${bl.n} players · ${bl.draws.filter(d=>d.amt===10).length} draws at $10${bl.draws.some(d=>d.k==='sq') ? ' + Blind Squirrel at $5' : ''} · one win per player</div>
+      ${dupes.length ? `<div class="banner">${dupes.map(id => esc(shortOf(id))).join(', ')} won more than one draw. Each player can win only once. Fix the draws before finalizing.</div>` : ''}
+      ${bl.draws.map(d => `<label>${d.label} · ${money(d.amt)}<select class="blindSel" data-date="${date}" data-k="${d.k}">${opts(BW[d.k], d.k)}</select></label>`).join('') || '<p class="small muted">Nobody signed up for the Blind Draw.</p>'}</section>
     ${notDone.length ? `<div class="banner">Not finished: ${notDone.map(p => `${esc(shortOf(p.id))} (thru ${p.thru})`).join(', ')}. Finish or fix their scores first.</div>` : ''}
     ${notChecked.length ? `<div class="banner">Not checked against the paper card: ${notChecked.map(p => esc(shortOf(p.id))).join(', ')}.</div>` : ''}
     ${payoutsHTML(RG)}
     <section class="card"><h2>Finalize the round</h2><p class="small">${isPractice(date) ? '<b>Practice:</b> marks the round final and opens the report. Nothing real is updated. ' : ''}Saves the results to history, updates everyone’s quota (average of their last 3 rounds) and the Player of the Month race${S.gc?.pid ? ', and ends the Game Coordinator role' : ''}.</p>
-      <div class="row"><button class="btn" id="finGo" data-date="${date}"${notDone.length ? ' disabled' : ''}>Finalize round</button><span class="small" id="finMsg" role="status"></span></div></section></main>`;
+      <div class="row"><button class="btn" id="finGo" data-date="${date}"${notDone.length || dupes.length ? ' disabled' : ''}>Finalize round</button><span class="small" id="finMsg" role="status"></span></div></section></main>`;
 };
 function payoutsHTML(RG){
   const T = RG.totals, nm = id => esc(nameOf(id)), toId = RG.payTo;
