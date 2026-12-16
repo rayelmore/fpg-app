@@ -1056,7 +1056,7 @@ V.score = date => {
   }
   const P = ids.map(id => RG.by[id]), cards = LV.cards;
   const hole = S.edit.hole || Math.min(18, (Math.min(...P.map(p => p.thru)) || 0) + 1);
-  const par = P[0]?.H[hole-1]?.par, D = S.edit.draft && S.edit.draft.h === hole && S.edit.draft.d === date ? S.edit.draft : (S.edit.draft = { d:date, h:hole, v:Object.fromEntries(P.map(p => [p.id, p.H[hole-1].g ?? (p.H[hole-1].par + p.H[hole-1].s)])) });
+  const par = P[0]?.H[hole-1]?.par, D = S.edit.draft && S.edit.draft.h === hole && S.edit.draft.d === date ? S.edit.draft : (S.edit.draft = { d:date, h:hole, v:Object.fromEntries(P.map(p => [p.id, p.H[hole-1].g ?? p.H[hole-1].par])) });
   const allIn = n0 => P.every(p => p.H.slice(n0, n0 + 9).every(x => x.g != null));
   const needF = allIn(0) && P.some(p => !cards[p.id]?.v9), needB = !needF && allIn(9) && P.some(p => !cards[p.id]?.final);
   const isFinal = P.every(p => cards[p.id]?.final);
@@ -1070,10 +1070,10 @@ V.score = date => {
     ${isFinal ? `<section class="card"><h2>Round saved ✓</h2><p class="small">All 18 holes checked against the paper card. The leaderboard shows your group as finished.</p><div class="row"><button class="btn ghost" id="reopen" data-date="${date}">Reopen to fix a score</button></div></section>` : ''}
     ${!isFinal && needF ? check('f') : ''}${!isFinal && needB ? check('b') : ''}
     <div class="row" style="justify-content:center"><label for="holeSel"><b>Hole</b></label><select id="holeSel">${P[0].H.map(x => `<option value="${x.h}"${x.h === hole ? ' selected' : ''}>${x.h} · par ${x.par}${P.every(p => p.H[x.h-1].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
-    <div class="steps">${P.map((p,i) => { const x = p.H[hole-1], v = D.v[p.id], dd = v - x.s - x.par;
-      return `<div class="st ${i%2?'':'alt'}"><div><b>${esc(shortOf(p.id))}</b>${x.s ? ' <span class="pill">+1 stroke</span>' : ''}<div class="small muted">${p.thru ? `${p.pts} pts thru ${p.thru}` : 'No holes yet'}${p.quota != null ? ` · quota ${p.quota}` : ''}</div></div>
+    <div class="steps">${P.map((p,i) => { const x = p.H[hole-1], v = D.v[p.id], dd = v - x.par;   // scorer sees plain gross vs par; strokes are applied behind the scenes
+      return `<div class="st ${i%2?'':'alt'}"><div><b>${esc(shortOf(p.id))}</b><div class="small muted">${p.thru ? `${p.pts} pts thru ${p.thru}` : 'No holes yet'}${p.quota != null ? ` · quota ${p.quota}` : ''}</div></div>
         <div class="stepper"><button data-inc="${p.id}" data-by="-1" aria-label="${esc(shortOf(p.id))} one less"${v <= 1 ? ' disabled' : ''}>−</button><output class="${dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''}">${v}</output><button data-inc="${p.id}" data-by="1" aria-label="${esc(shortOf(p.id))} one more"${v >= maxGross(x.par, x.s) ? ' disabled' : ''}>+</button></div></div>`; }).join('')}</div>
-    <div class="small muted" style="text-align:center">Gross scores. Max is net double bogey. Colors show net score.</div>
+    <div class="small muted" style="text-align:center">Enter the strokes each player actually took. Handicap strokes are applied automatically.</div>
     <div class="row" style="justify-content:center"><button class="btn big" id="scSave" data-date="${date}">Save hole ${hole}</button></div>
     <div class="small" id="scMsg" role="status" style="text-align:center"></div>
     ${par === 3 ? `<section class="card" style="border:2px solid var(--gold)"><h2>Closest to the Pin · Hole ${hole}</h2>
