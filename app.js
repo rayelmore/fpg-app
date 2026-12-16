@@ -1081,7 +1081,8 @@ V.score = date => {
       ${(() => { const el = P.filter(p => p.games?.ctp && p.H[hole-1].g != null && p.H[hole-1].g <= par);
         return el.length ? `<div class="row"><select id="ctpWho">${el.map(p => `<option value="${esc(p.id)}">${esc(shortOf(p.id))} (${p.H[hole-1].g})</option>`).join('')}</select><button class="btn gold" id="ctpSet" data-date="${date}" data-h="${hole}" data-g="${gi}">Our player is closest</button>${ctpW && ctpW.g === gi ? `<button class="linkbtn danger" id="ctpClr" data-date="${date}" data-h="${hole}">Clear</button>` : ''}</div>`
           : '<p class="small muted">Save this hole first. Only players in the CTP game who made par or better can win it.</p>'; })()}
-      <p class="small muted">Tap only if your player’s ball is closer than the current marker. It replaces the earlier group’s winner.</p></section>` : ''}
+      <p class="small muted">Tap only if your player’s ball is closer than the current marker. It replaces the earlier group’s winner.</p>
+      ${hole < 18 && P.every(p => p.H[hole-1].g != null) ? `<button class="btn ghost" id="ctpNext" data-h="${hole}">Nobody closer · go to hole ${hole + 1}</button>` : ''}</section>` : ''}
     ${isLead() ? '<button class="linkbtn" id="otherG">Score another group</button>' : ''}</main>`;
 };
 
@@ -1254,7 +1255,9 @@ document.addEventListener('click', async e => {
       try{ await bt.commit(); }catch(err){ alert(noWrite); } return; }
     case 'ctpSet': { const id = $('#ctpWho').value, h = b.dataset.h, cur = liveOf(date).meta?.ctp?.[h];
       if (cur && cur.id !== id && !await ask(`Replace ${nameOf(cur.id)} as closest on hole ${h}?`)) return;
-      try{ await setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true }); say('scMsg', `${shortOf(id)} is closest on hole ${h}.`); }catch(err){ alert(noWrite); } return; }
+      try{ await setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true });
+        if (+h < 18){ S.edit.hole = +h + 1; S.edit.draft = null; } render(); say('scMsg', `${shortOf(id)} is closest on hole ${h}.${+h < 18 ? ` Now on hole ${+h + 1}.` : ''}`); }catch(err){ alert(noWrite); } return; }
+    case 'ctpNext': { const h = +b.dataset.h; if (h < 18){ S.edit.hole = h + 1; S.edit.draft = null; } render(); return; }
     case 'ctpClr': { const m = { ...(liveOf(date).meta?.ctp || {}) }; delete m[b.dataset.h];
       try{ await setDoc(doc(fs, `live/${date}`), { ctp:m }, { mergeFields:['ctp'] }); }catch(err){ alert(noWrite); } return; }
     case 'finGo': if (!await ask('Finalize this round? Quotas and standings will update.')) return; say('finMsg','Finalizing…');
