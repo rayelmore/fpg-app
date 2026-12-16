@@ -1060,11 +1060,13 @@ V.score = date => {
   const allIn = n0 => P.every(p => p.H.slice(n0, n0 + 9).every(x => x.g != null));
   const needF = allIn(0) && P.some(p => !cards[p.id]?.v9), needB = !needF && allIn(9) && P.some(p => !cards[p.id]?.final);
   const isFinal = P.every(p => cards[p.id]?.final);
-  const check = which => `<section class="card" style="border:2px solid var(--gold)"><h2>Check the ${which === 'f' ? 'front 9' : 'back 9'} against the paper card</h2>
-    <div class="tablewrap"><table class="compact"><thead><tr><th>Player</th><th class="num">Gross</th><th class="num">Points</th></tr></thead><tbody>
-    ${P.map(p => `<tr><td>${esc(shortOf(p.id))}</td><td class="num">${which === 'f' ? p.g9 : p.gb9}</td><td class="num">${which === 'f' ? p.f9 : p.b9}</td></tr>`).join('')}</tbody></table></div>
-    <p class="small">Read each player’s ${which === 'f' ? 'front' : 'back'} 9 gross total to the paper scorer. If one doesn’t match, pick the hole below and fix it.</p>
-    <div class="row"><button class="btn" id="${which === 'f' ? 'okF9' : 'okB9'}" data-date="${date}">${which === 'f' ? 'Front 9 matches ✓' : 'Back 9 matches. Save the round ✓'}</button></div></section>`;
+  const check = which => { const n0 = which === 'f' ? 0 : 9, hs = Array.from({length:9}, (_,i) => n0 + i);
+    return `<section class="card" style="border:2px solid var(--gold)"><h2>Check the ${which === 'f' ? 'front 9' : 'back 9'} against the paper card</h2>
+    <table class="chk9"><thead><tr><th scope="col" class="sr">Hole</th>${hs.map(i => `<th scope="col">${i+1}</th>`).join('')}<th scope="col">${which === 'f' ? 'Out' : 'In'}</th></tr>
+      <tr class="parrow"><th scope="row" class="sr">Par</th>${hs.map(i => `<td>${P[0].H[i].par}</td>`).join('')}<td>${hs.reduce((t,i) => t + P[0].H[i].par, 0)}</td></tr></thead><tbody>
+    ${P.map(p => `<tr class="pname"><th colspan="11" scope="rowgroup">${esc(shortOf(p.id))}</th></tr><tr><td class="sr"></td>${hs.map(i => `<td><button class="chkcell" data-goto="${i+1}" aria-label="${esc(shortOf(p.id))} hole ${i+1}: ${p.H[i].g}. Tap to fix">${p.H[i].g}</button></td>`).join('')}<td><b>${which === 'f' ? p.g9 : p.gb9}</b></td></tr>`).join('')}</tbody></table>
+    <p class="small">Par row in grey. Compare every player’s strokes on each hole with the paper card. If one is wrong, tap that number to go to the hole and fix it.</p>
+    <div class="row"><button class="btn" id="${which === 'f' ? 'okF9' : 'okB9'}" data-date="${date}">${which === 'f' ? 'Front 9 matches ✓' : 'Back 9 matches. Save the round ✓'}</button></div></section>`; };
   const ctpW = LV.meta?.ctp?.[hole];
   return `<main>${head}
     ${isFinal ? `<section class="card"><h2>Round saved ✓</h2><p class="small">All 18 holes checked against the paper card. The leaderboard shows your group as finished.</p><div class="row"><button class="btn ghost" id="reopen" data-date="${date}">Reopen to fix a score</button></div></section>` : ''}
@@ -1234,6 +1236,7 @@ document.addEventListener('click', async e => {
   const date = b.dataset.date || S.arg.split('/')[0];
   if (b.dataset.pickg != null){ S.edit.scoreG = +b.dataset.pickg; S.edit.hole = null; S.edit.draft = null; render(); return; }
   if (b.dataset.lbtab){ S.edit.lbTab = b.dataset.lbtab; render(); return; }
+  if (b.dataset.goto){ S.edit.hole = +b.dataset.goto; S.edit.draft = null; render(); document.getElementById('holeSel')?.scrollIntoView({ behavior:'smooth', block:'start' }); return; }
   if (b.dataset.inc){ const D = S.edit.draft; if (!D) return; const RG = roundGames(D.d), x = RG.by[b.dataset.inc].H[D.h-1];
     D.v[b.dataset.inc] = Math.max(1, Math.min(maxGross(x.par, x.s), D.v[b.dataset.inc] + +b.dataset.by)); render(); return; }
   switch (b.id){
