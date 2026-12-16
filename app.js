@@ -1256,7 +1256,7 @@ document.addEventListener('click', async e => {
     case 'ctpSet': { const id = $('#ctpWho').value, h = b.dataset.h, cur = liveOf(date).meta?.ctp?.[h];
       if (cur && cur.id !== id && !await ask(`Replace ${nameOf(cur.id)} as closest on hole ${h}?`)) return;
       try{ await setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true });
-        if (+h < 18){ S.edit.hole = +h + 1; S.edit.draft = null; } render(); say('scMsg', `${shortOf(id)} is closest on hole ${h}.${+h < 18 ? ` Now on hole ${+h + 1}.` : ''}`); }catch(err){ alert(noWrite); } return; }
+        if (+h < 18){ S.edit.hole = +h + 1; S.edit.draft = null; } render(); const m = `${shortOf(id)} is closest on hole ${h}.${+h < 18 ? ` Now on hole ${+h + 1}.` : ''}`; say('scMsg', m); setTimeout(() => say('scMsg', m), 400); }catch(err){ alert(noWrite); } return; }
     case 'ctpNext': { const h = +b.dataset.h; if (h < 18){ S.edit.hole = h + 1; S.edit.draft = null; } render(); return; }
     case 'ctpClr': { const m = { ...(liveOf(date).meta?.ctp || {}) }; delete m[b.dataset.h];
       try{ await setDoc(doc(fs, `live/${date}`), { ctp:m }, { mergeFields:['ctp'] }); }catch(err){ alert(noWrite); } return; }
@@ -1272,6 +1272,18 @@ document.addEventListener('change', async e => {
   const s = e.target.closest('.blindSel'); if (!s) return;
   try{ await setDoc(doc(fs, `live/${s.dataset.date}`), { blind:{ [s.dataset.k]: s.value || null } }, { merge:true }); }catch(err){ alert(noWrite); }
 });
+
+
+/* ---- New version check: phones keep old copies; offer a one-tap refresh ---- */
+const MY_V = (document.querySelector('script[src*="app.js"]')?.getAttribute('src').match(/v=(\w+)/) || [])[1] || '';
+async function checkVersion(){
+  try{ const t = await (await fetch('index.html?_=' + Date.now(), { cache:'no-store' })).text(); const v = (t.match(/app\.js\?v=(\w+)/) || [])[1];
+    if (v && MY_V && v !== MY_V && !document.getElementById('newV')){ const d = document.createElement('button'); d.id = 'newV'; d.className = 'btn gold';
+      d.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:84px;z-index:50;box-shadow:0 6px 18px rgba(0,0,0,.3)';
+      d.textContent = 'App updated · tap to refresh'; d.onclick = () => location.reload(); document.body.appendChild(d); } }catch(e){}
+}
+setTimeout(checkVersion, 3000); setInterval(checkVersion, 5 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
 
 /* ---------- router + render ---------- */
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
