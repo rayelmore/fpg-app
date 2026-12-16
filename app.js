@@ -1064,8 +1064,8 @@ V.score = date => {
     return `<section class="card" style="border:2px solid var(--gold)"><h2>Check the ${which === 'f' ? 'front 9' : 'back 9'} against the paper card</h2>
     <table class="chk9"><thead><tr><th scope="col" class="sr">Hole</th>${hs.map(i => `<th scope="col">${i+1}</th>`).join('')}<th scope="col">${which === 'f' ? 'Out' : 'In'}</th></tr>
       <tr class="parrow"><th scope="row" class="sr">Par</th>${hs.map(i => `<td>${P[0].H[i].par}</td>`).join('')}<td>${hs.reduce((t,i) => t + P[0].H[i].par, 0)}</td></tr></thead><tbody>
-    ${P.map(p => `<tr class="pname"><th colspan="11" scope="rowgroup">${esc(shortOf(p.id))}</th></tr><tr><td class="sr"></td>${hs.map(i => `<td><button class="chkcell" data-goto="${i+1}" aria-label="${esc(shortOf(p.id))} hole ${i+1}: ${p.H[i].g}. Tap to fix">${p.H[i].g}</button></td>`).join('')}<td><b>${which === 'f' ? p.g9 : p.gb9}</b></td></tr>`).join('')}</tbody></table>
-    <p class="small">Par row in grey. Compare every player’s strokes on each hole with the paper card. If one is wrong, tap that number to go to the hole and fix it.</p>
+    ${P.map(p => `<tr class="pname"><th colspan="11" scope="rowgroup">${esc(shortOf(p.id))}</th></tr><tr><td class="sr"></td>${hs.map(i => `<td><button class="chkcell ${(d => d <= -2 ? 's-eag' : d === -1 ? 's-bir' : d === 1 ? 's-bog' : d >= 2 ? 's-dbl' : '')(p.H[i].g - p.H[i].par)}" data-goto="${i+1}" aria-label="${esc(shortOf(p.id))} hole ${i+1}: ${p.H[i].g}. Tap to fix">${p.H[i].g}</button></td>`).join('')}<td><b>${which === 'f' ? p.g9 : p.gb9}</b></td></tr>`).join('')}</tbody></table>
+    <p class="small">Par row in grey. Red birdie, blue eagle, orange bogey, light blue double or worse, plain par. Compare every player’s strokes on each hole with the paper card. If one is wrong, tap that number to go to the hole and fix it.</p>
     <div class="row"><button class="btn" id="${which === 'f' ? 'okF9' : 'okB9'}" data-date="${date}">${which === 'f' ? 'Front 9 matches ✓' : 'Back 9 matches. Save the round ✓'}</button></div></section>`; };
   const ctpW = LV.meta?.ctp?.[hole];
   return `<main>${head}
