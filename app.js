@@ -1071,8 +1071,26 @@ V.score = date => {
     <p class="small">Par row in grey. Red birdie, blue eagle, orange bogey, light blue double or worse, plain par. Compare every player’s strokes on each hole with the paper card. If one is wrong, tap that number to go to the hole and fix it.</p>
     <div class="row"><button class="btn" id="${which === 'f' ? 'okF9' : 'okB9'}" data-date="${date}">${which === 'f' ? 'Front 9 matches ✓' : 'Back 9 matches. Save the round ✓'}</button></div></section>`; };
   const ctpW = LV.meta?.ctp?.[hole];
+  if (isFinal && !S.edit.fixing){
+    // Round done: show the group's results and where to go next, not the scoring controls
+    const allG = pubGroups(date), doneG = allG.filter(g => g.ids.every(id => cards[id]?.final)).length, all = doneG === allG.length;
+    const mine = P.slice().sort((a,b) => b.pts - a.pts);
+    const myCtp = Object.entries(LV.meta?.ctp || {}).filter(([,w]) => w.g === gi);
+    return `<main>${head}
+      <section class="card" style="border:2px solid var(--green)"><h2>Group ${gi+1} is done ✓</h2><p class="small" style="margin-top:-4px">All 18 holes checked against the paper card and saved. Hand the paper card to the Game Coordinator.</p>
+        <table class="compact" style="width:100%;margin-top:8px"><thead><tr><th>Player</th><th class="num">Gross</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
+        ${mine.map(p => `<tr data-sco="${esc(p.id)}" data-scod="${date}" tabindex="0" style="cursor:pointer"><td>${esc(shortOf(p.id))}</td><td class="num">${p.gross}</td><td class="num"><b>${p.pts}</b></td><td class="num ${p.diff == null ? '' : p.diff >= 0 ? 'up' : 'down'}">${p.diff == null ? '—' : (p.diff > 0 ? '+' : '') + p.diff}</td></tr>`).join('')}</tbody></table>
+        ${myCtp.length ? `<p class="small">Closest to the pin from your group: ${myCtp.map(([h,w]) => `hole ${h} ${esc(shortOf(w.id))}`).join(', ')}</p>` : ''}
+        <p class="small muted">Tap a player for their scorecard.</p></section>
+      <section class="card"><h2>What’s next</h2>
+        <p class="small" style="margin-top:-4px"><b>${doneG} of ${allG.length}</b> groups finished.${all ? ' Everyone’s in. The Game Coordinator can do the blind draw and finalize.' : ' Results and payouts are final once every group is in and the Game Coordinator finalizes.'}</p>
+        <div class="row"><a class="btn" href="#live/${date}" data-lbtab-go="board">Live leaderboard</a><a class="btn ghost" href="#live/${date}" data-lbtab-go="games">See the games</a></div>
+        ${isLead() ? `<div class="row" style="margin-top:8px">${all ? `<a class="btn gold" href="#finalize/${date}">Blind draw &amp; finalize</a>` : ''}<button class="btn ghost" id="otherG">Score another group</button></div>` : ''}
+      </section>
+      <div class="row" style="justify-content:center"><button class="linkbtn" id="fixScore">Found a mistake? Reopen to fix a score</button></div></main>`;
+  }
   return `<main>${head}
-    ${isFinal ? `<section class="card"><h2>Round saved ✓</h2><p class="small">All 18 holes checked against the paper card. The leaderboard shows your group as finished.</p><div class="row"><button class="btn ghost" id="reopen" data-date="${date}">Reopen to fix a score</button></div></section>` : ''}
+    ${isFinal ? `<section class="card"><h2>Fixing a saved card</h2><p class="small">Pick the hole, fix it and save. Then check the nine again against the paper card.</p><div class="row"><button class="btn ghost" id="reopen" data-date="${date}">Reopen the card</button><button class="btn ghost" id="doneFix">Back to summary</button></div></section>` : ''}
     ${!isFinal && needF ? check('f') : ''}${!isFinal && needB ? check('b') : ''}
     <div class="row" style="justify-content:center"><label for="holeSel"><b>Hole</b></label><select id="holeSel">${P[0].H.map(x => `<option value="${x.h}"${x.h === hole ? ' selected' : ''}>${x.h} · par ${x.par}${P.every(p => p.H[x.h-1].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
     <div class="steps">${P.map((p,i) => { const x = p.H[hole-1], v = D.v[p.id], dd = v - x.par;   // scorer sees plain gross vs par; strokes are applied behind the scenes
@@ -1247,6 +1265,8 @@ document.addEventListener('click', async e => {
       if (cur && cur !== S.prof?.pid && !await ask(`${nameOf(cur)} is scoring this group. Take over?`)) return;
       try{ await setDoc(doc(fs, `live/${date}/groups/${gi}`), { scorer:S.prof.pid, by:shortName(S.me)||'', at:now() }); S.edit.scoreG = gi; }catch(err){ alert(noWrite); } return; }
     case 'leadScore': S.edit.scoreAs = +b.dataset.g; render(); return;
+    case 'fixScore': S.edit.fixing = true; render(); return;
+    case 'doneFix': S.edit.fixing = false; render(); return;
     case 'otherG': S.edit.scoreG = -1; S.edit.scoreAs = null; S.edit.hole = null; S.edit.draft = null; render(); return;
     case 'scSave': { const D = S.edit.draft, LV = liveOf(date), gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid); say('scMsg','Saving…');
       try{ const bt = writeBatch(fs);
@@ -1260,7 +1280,7 @@ document.addEventListener('click', async e => {
       }catch(err){ say('scMsg', err?.code === 'permission-denied' ? 'Only this group’s app scorer can save. Tap “Take over scoring” if that’s you now.' : noWrite); } return; }
     case 'okF9': case 'okB9': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), ids = pubGroups(date)[gi].ids, bt = writeBatch(fs);
       ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), b.id === 'okF9' ? { v9:true } : { v9:true, final:true, finalBy:shortName(S.me)||'', finalAt:now() }, { merge:true }));
-      try{ await bt.commit(); if (b.id === 'okF9') S.edit.hole = 10; render(); }catch(err){ alert(noWrite); } return; }
+      try{ await bt.commit(); if (b.id === 'okF9') S.edit.hole = 10; else S.edit.fixing = false; render(); }catch(err){ alert(noWrite); } return; }
     case 'reopen': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), bt = writeBatch(fs);
       pubGroups(date)[gi].ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), { final:false }, { merge:true }));
       try{ await bt.commit(); }catch(err){ alert(noWrite); } return; }
@@ -1278,6 +1298,7 @@ document.addEventListener('click', async e => {
       try{ await setDoc(doc(fs, 'rounds/'+date), { status:'open', reopenedBy:shortName(S.me)||'', reopenedAt:now() }, { merge:true }); logChange('rounds/'+date, { status:'final' }, { status:'open' }); }catch(err){ alert(noWrite); } return;
   }
 });
+document.addEventListener('click', e => { const a = e.target.closest('a[data-lbtab-go]'); if (a) S.edit.lbTab = a.dataset.lbtabGo; }, true);
 document.addEventListener('change', async e => {
   if (e.target.id === 'holeSel'){ S.edit.hole = +e.target.value; S.edit.draft = null; render(); return; }
   const s = e.target.closest('.blindSel'); if (!s) return;
