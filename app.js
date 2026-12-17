@@ -959,7 +959,7 @@ function scoreOf(x, holes){
   const t = x.tee, pars = t?.pars || [], hcp = t?.hcp || [], n = x.strokes || 0, H = [];
   let pts = 0, gross = 0, thru = 0, f9 = 0, b9 = 0, g9 = 0, gb9 = 0;
   for (let i = 0; i < 18; i++){
-    const par = pars[i], s = hcp[i] <= n ? 1 : 0, g = holes?.[i+1];
+    const par = pars[i], s = hcp[i] <= n ? 1 : 0, g = Number.isFinite(holes?.[i+1]) ? holes[i+1] : null;
     if (g == null || !par){ H.push({ h:i+1, par, s, g:null }); continue; }
     const net = g - s, p = stbl(net - par);
     H.push({ h:i+1, par, s, g, net, p, hcp:hcp[i] });
@@ -1069,6 +1069,7 @@ V.score = date => {
   const P = ids.map(id => RG.by[id]), cards = LV.cards;
   const hole = S.edit.hole || Math.min(18, (Math.min(...P.map(p => p.thru)) || 0) + 1);
   const par = P[0]?.H[hole-1]?.par, D = S.edit.draft && S.edit.draft.h === hole && S.edit.draft.d === date ? S.edit.draft : (S.edit.draft = { d:date, h:hole, v:Object.fromEntries(P.map(p => [p.id, p.H[hole-1].g ?? p.H[hole-1].par])) });
+  P.forEach(p => { if (!Number.isFinite(D.v[p.id])) D.v[p.id] = p.H[hole-1].g ?? p.H[hole-1].par; });
   const allIn = n0 => P.every(p => p.H.slice(n0, n0 + 9).every(x => x.g != null));
   const needF = allIn(0) && P.some(p => !cards[p.id]?.v9), needB = !needF && allIn(9) && P.some(p => !cards[p.id]?.final);
   const isFinal = P.every(p => cards[p.id]?.final);
@@ -1350,7 +1351,7 @@ function sideRows(sid){
     const auto = r?.net ? (strokes(m.index, t) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
     const x = { ...p, name:sideName(p.id, sid), tee:t, strokes:n, autoStrokes:auto };
     const H = []; let gross = 0, toPar = 0, net = 0, thru = 0;
-    for (let i = 0; i < 18; i++){ const par = t?.pars?.[i], g = p.holes?.[i+1] ?? null, s = r?.net && t?.hcp?.[i] <= n ? 1 : 0;
+    for (let i = 0; i < 18; i++){ const par = t?.pars?.[i], g0 = p.holes?.[i+1], g = Number.isFinite(g0) ? g0 : null, s = r?.net && t?.hcp?.[i] <= n ? 1 : 0;
       H.push({ h:i+1, par, g, s, net: g == null ? null : g - s });
       if (g != null && par){ gross += g; toPar += g - par; net += g - s - par; thru++; } }
     return { ...x, H, gross, toPar, netPar:net, thru };
@@ -1435,6 +1436,7 @@ function sideScoreHTML(sid, r){
   const mine = L.filter(x => pick.includes(x.id));
   const hole = S.edit.sHole || Math.min(18, Math.min(...mine.map(x => x.thru), 18) + 1 || 1), par = mine[0]?.H[hole-1]?.par;
   const D = S.edit.sDraft && S.edit.sDraft.sid === sid && S.edit.sDraft.h === hole ? S.edit.sDraft : (S.edit.sDraft = { sid, h:hole, v:Object.fromEntries(mine.map(x => [x.id, x.H[hole-1].g ?? x.H[hole-1].par])) });
+  mine.forEach(x => { if (!Number.isFinite(D.v[x.id])) D.v[x.id] = Number.isFinite(x.H[hole-1].g) ? x.H[hole-1].g : (x.H[hole-1].par || 4); });
   const W = r.ctpW?.[hole];
   return `<details class="card" style="padding:10px 14px"${S.edit.sPickOpen ? ' open' : ''}><summary class="small"><b>Scoring for:</b> ${mine.map(x => esc(x.name)).join(', ') || 'nobody'} <span class="muted">(change)</span></summary>
       <div class="pick2" style="margin-top:8px">${L.map(x => `<label class="${pick.includes(x.id) ? 'on' : ''}"><input type="checkbox" data-spick="${esc(x.id)}" data-sid="${esc(sid)}"${pick.includes(x.id) ? ' checked' : ''}><span>${esc(x.name)}</span></label>`).join('')}</div></details>
@@ -1515,7 +1517,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.stab){ S.edit.sTab = b.dataset.stab; render(); return; }
   if (b.dataset.slb){ S.edit.sLb = b.dataset.slb; render(); return; }
   if (b.dataset.lbm){ S.edit.lbMode = b.dataset.lbm; render(); return; }
-  if (b.dataset.sinc){ const D = S.edit.sDraft; if (!D) return; D.v[b.dataset.sinc] = Math.max(1, Math.min(15, D.v[b.dataset.sinc] + +b.dataset.by)); render(); return; }
+  if (b.dataset.sinc){ const D = S.edit.sDraft; if (!D) return; D.v[b.dataset.sinc] = Math.max(1, Math.min(15, (Number.isFinite(D.v[b.dataset.sinc]) ? D.v[b.dataset.sinc] : 4) + +b.dataset.by)); render(); return; }
   if (b.dataset.sleave){ const sid = b.dataset.sid, id = b.dataset.sleave; if (!await ask(id === me ? 'Leave this side round? Your scores in it are removed.' : `Remove ${sideName(id, sid)} and their scores?`)) return;
     try{ await deleteDoc(doc(fs, `side/${sid}/players/${id}`)); }catch(err){ alert(noWrite); } return; }
   switch (b.id){
@@ -1529,7 +1531,7 @@ document.addEventListener('click', async e => {
       try{ const q = await getDocs(collection(fs, `side/${sid}/players`)), bt = writeBatch(fs); const ids = new Set([...q.docs.map(d => d.id), ...Object.keys(S.sideP[sid] || {})]);
         ids.forEach(id => bt.delete(doc(fs, `side/${sid}/players/${id}`))); bt.delete(doc(fs, `side/${sid}`)); await bt.commit(); location.hash = '#side'; }catch(err){ alert(noWrite); } return; }
     case 'sSave': { const sid = b.dataset.sid, D = S.edit.sDraft; if (!D) return; say('sMsg', 'Saving…');
-      try{ const bt = writeBatch(fs); Object.entries(D.v).forEach(([id, v]) => bt.set(doc(fs, `side/${sid}/players/${id}`), { holes:{ [D.h]:v }, by, at }, { merge:true }));
+      try{ const bt = writeBatch(fs); Object.entries(D.v).filter(([,v]) => Number.isFinite(v)).forEach(([id, v]) => bt.set(doc(fs, `side/${sid}/players/${id}`), { holes:{ [D.h]:v }, by, at }, { merge:true }));
         await bt.commit(); const h = D.h, L = sideRows(sid), par3 = L[0]?.H[h-1]?.par === 3; if (!par3 && h < 18) S.edit.sHole = h + 1; S.edit.sDraft = null; render(); say('sMsg', `Hole ${h} saved.`); }catch(err){ say('sMsg', noWrite); } return; }
     case 'sCtpSet': { const sid = b.dataset.sid, h = b.dataset.h, id = $('#sCtpWho').value;
       try{ await setDoc(doc(fs, `side/${sid}`), { ctpW:{ [h]:id } }, { merge:true }); if (+h < 18){ S.edit.sHole = +h + 1; S.edit.sDraft = null; } render(); }catch(err){ alert(noWrite); } return; }
