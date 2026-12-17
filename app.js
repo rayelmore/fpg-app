@@ -441,6 +441,8 @@ V.import = () => {
   return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>Import data</h1></div>
     <section class="card"><h2>Courses</h2><p class="small">Loads the 8 FPG courses and their 27 tees from GHIN (December 14, 2026). Existing courses with the same name are replaced; special courses you added stay.</p>
       <div class="row"><button class="btn" id="impCourses">Load FPG courses</button><span class="small" id="impCMsg" role="status"></span></div></section>
+    <section class="card"><h2>More courses (from the Triple-G app)</h2><p class="small">Adds 20 more Tampa Bay courses for side rounds, copied from the 3G app: one men’s tee each, with par, stroke index, rating and slope. They’re listed as special courses, not on the Saturday list. Courses FPG already has are left alone. Women’s and other tees get added from GHIN later.</p>
+      <div class="row"><button class="btn" id="impCourses3g">Add the 20 courses</button><span class="small" id="impC3Msg" role="status"></span></div></section>
     <section class="card"><h2>Members</h2><p class="small">Pick the <b>fpg-members-import.json</b> file Claude gave you. It adds or updates each member and their private payment details. It doesn’t create logins: do that from each member’s page.</p>
       <input type="file" id="impFile" accept=".json,application/json" aria-label="Member import file">
       <div id="impPrev"></div><span class="small" id="impMMsg" role="status"></span></section>
@@ -1398,7 +1400,7 @@ const sideCourse = r => S.courses[r.courseKey];
 function sideRows(sid){
   const r = S.side[sid], c = r && sideCourse(r), P = Object.values(S.sideP[sid] || {});
   return P.map(p => { const m = p.guest ? { gender:p.gender, index:p.index } : (S.members[p.id] || {});
-    const t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null);
+    const t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null) || c?.tees?.[0] || null;   // a course with only men's tees so far: everyone uses them
     const auto = r?.net ? (strokes(m.index, t) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
     const x = { ...p, name:sideName(p.id, sid), tee:t, strokes:n, autoStrokes:auto };
     const H = []; let gross = 0, toPar = 0, net = 0, thru = 0;
@@ -1464,7 +1466,7 @@ V.sround = sid => {
 };
 function sidePlayersHTML(sid, r, P, can, me, c){
   const L = sideRows(sid), inIt = !!P[me];
-  const teeOpts = (x) => { const g = x.guest ? x.gender : (S.members[x.id]?.gender || 'M'); return (c?.tees||[]).filter(t => (t.gender||'M') === g).map(t => `<option value="${esc(t.key)}"${x.tee?.key === t.key ? ' selected' : ''}>${esc(t.name)} · ${t.yards} yd</option>`).join(''); };
+  const teeOpts = (x) => { const g = x.guest ? x.gender : (S.members[x.id]?.gender || 'M'); const own = (c?.tees||[]).filter(t => (t.gender||'M') === g); return (own.length ? own : (c?.tees||[])).map(t => `<option value="${esc(t.key)}"${x.tee?.key === t.key ? ' selected' : ''}>${esc(t.name)} · ${t.yards} yd</option>`).join(''); };
   const mayEdit = x => can || x.id === me || x.host === me;
   return `<section class="card"><h2>Players (${L.length})</h2>
     ${L.length ? `<div class="list">${L.map(x => `<div class="sprow"><div class="name">${esc(x.name)}${x.id === r.byPid ? ' <span class="small muted">organizer</span>' : ''}
@@ -1717,6 +1719,7 @@ document.addEventListener('click', async e => {
     case 'cDel': if (await ask('Remove this course?')){ try{ await remove('courses/'+b.dataset.key); location.hash = '#courses'; }catch(err){ say('cMsg', noWrite); } } return;
     case 'gcOff': if (await ask('Remove the Game Coordinator now?')){ try{ await remove('settings/gc'); }catch(err){ alert(noWrite); } } return;
     case 'impCourses': return importCourses();
+    case 'impCourses3g': return importCourses3g();
     case 'impGo': return importMembers();
     case 'luReset': try{ await sendReset(b.dataset.email); say('luMsg', `Password email sent to ${b.dataset.email}.`); }catch(err){ say('luMsg', `Could not send: ${err?.code||'error'}`); } return;
     case 'luSave': {
@@ -1759,6 +1762,18 @@ async function importCourses(){
     logChange('courses', null, { loaded: list.map(c => c.name).join(', ') });
     say('impCMsg', `Loaded ${list.length} courses, ${list.reduce((a,c) => a + c.tees.length, 0)} tees.`);
   }catch(err){ say('impCMsg', 'Couldn’t load: ' + (err?.code || err?.message || 'error')); }
+}
+async function importCourses3g(){
+  say('impC3Msg','Loading…');
+  try{
+    const list = await fetch('courses-3g.json', { cache:'no-store' }).then(r => r.json());
+    const have = new Set(Object.values(S.courses).map(c => c.name.toLowerCase())), add = list.filter(c => !S.courses[c.key] && !have.has(c.name.toLowerCase()));
+    if (!add.length){ say('impC3Msg', 'Already added. Nothing new.'); return; }
+    const batch = writeBatch(fs), by = shortName(S.me)||'Ray Elmore', at = now();
+    add.forEach(c => { const { key, ...rest } = c; batch.set(doc(fs, 'courses/'+key), clean({ ...rest, by, at })); });
+    await batch.commit(); logChange('courses', null, { added: add.map(c => c.name).join(', ') });
+    say('impC3Msg', `Added ${add.length} course${add.length>1?'s':''}.${list.length - add.length ? ` ${list.length - add.length} already there.` : ''}`);
+  }catch(err){ say('impC3Msg', 'Couldn’t add: ' + (err?.code || err?.message || 'error')); }
 }
 let IMP = null;
 document.addEventListener('change', async e => {
