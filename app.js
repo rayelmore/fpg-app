@@ -38,7 +38,7 @@ const auth2 = getAuth(initializeApp(firebaseConfig, 'invite'));
 // A save to the server, allowing for no signal. Resolves 'sent' once the server has it, or 'queued' if it's
 // still on its way after a few seconds (kept on the phone). If the server later refuses it, a notice says so.
 function queued(p, what = 'A save'){
-  p.catch(err => toast(`${what} was refused by the server${err?.code === 'permission-denied' ? ' (no permission, e.g. someone else is scoring this group now)' : ''}. Check it and enter it again.`, true));
+  p.catch(err => toast(`${what} was refused by the server${err?.code === 'permission-denied' ? (/^Hole|card|Closest/.test(what) ? ' (no permission, e.g. someone else is scoring this group now)' : ' (no permission)') : ''}. Check it and try again.`, true));
   return Promise.race([p.then(() => 'sent'), new Promise(r => setTimeout(() => r('queued'), navigator.onLine ? 4000 : 300))]);
 }
 function toast(msg, bad){ const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.setAttribute('role', 'alert'); t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), bad ? 12000 : 4000); }
@@ -242,7 +242,7 @@ document.addEventListener('change', async e => {
   msg('Saving…');
   try{ const img = await shrinkPhoto(t.files[0]); const st = await queued(setDoc(doc(fs, 'photos/' + pid), { img, by:shortName(S.me)||'', at:now() }), 'The photo');
     msg(st === 'queued' ? 'Saved on this phone. It will send when you have signal.' : 'Photo saved.'); }
-  catch(err){ msg(err?.code === 'permission-denied' ? noWrite : 'Couldn’t use that picture. Try a different one.'); }
+  catch(err){ msg(err?.code === 'permission-denied' ? 'The database rules for photos aren’t published yet. Ray: publish the latest firestore.rules in Firebase, then try again.' : 'Couldn’t use that picture. Try a different one.'); }
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-photodel]'); if (!b) return;
