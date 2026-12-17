@@ -196,6 +196,7 @@ async function start(user){
   sub(collection(fs, 'history'), s => { S.hist = {}; s.docs.forEach(d => S.hist[d.id] = { date:d.id, ...d.data() }); render(); });
   sub(doc(fs, 'settings/standings'), s => { S.standings = s.exists() ? s.data() : null; render(); });
   sub(doc(fs, 'settings/potm'), s => { S.potm = s.exists() ? s.data() : null; render(); });
+  S.photos = {}; sub(collection(fs, 'photos'), s => { S.photos = {}; s.docs.forEach(d => S.photos[d.id] = d.data()); render(); });
   sub(collection(fs, 'side'), s => { S.side = {}; s.docs.forEach(d => S.side[d.id] = { id:d.id, ...d.data() }); render(); });
   sub(doc(fs, 'settings/gc'), s => { S.gc = s.exists() ? s.data() : null; watchLeaderData(); render(); });
   sub(doc(fs, 'users/'+user.uid), s => { if (s.exists()){ S.prof = s.data(); if (S.prof.role === 'disabled') signOut(auth); watchLeaderData(); render(); } });
@@ -219,7 +220,35 @@ onAuthStateChanged(auth, start);
 const V = {};
 const card = (title, body, cls='') => `<section class="card ${cls}">${title ? `<h2>${title}</h2>` : ''}${body}</section>`;
 const back = (to='#home', label='Back') => `<a class="small" href="${to}">‹ ${label}</a>`;
-const av = m => `<div class="av sm" aria-hidden="true">${esc(initials(m))}</div>`;
+// Profile photo (or initials when there isn't one)
+const av = (m, big) => { const ph = m && S.photos?.[m.pid]?.img;
+  return `<div class="av${big ? ' big' : ' sm'}" aria-hidden="true">${ph ? `<img src="${ph}" alt="">` : esc(m ? initials(m) : 'G')}</div>`; };
+// Photo controls: the member themselves, or a leader for anyone
+const photoCtl = pid => (S.prof?.pid === pid || isLeaderRole()) ? `<div class="row" style="margin-top:10px;gap:8px">
+    <label class="btn ghost" style="cursor:pointer">${S.photos?.[pid]?.img ? 'Change photo' : 'Add a photo'}<input type="file" accept="image/*" class="photoIn" data-pid="${esc(pid)}" hidden></label>
+    ${S.photos?.[pid]?.img ? `<button class="btn ghost danger" data-photodel="${esc(pid)}">Remove photo</button>` : ''}<span class="small" id="phMsg-${esc(pid)}" role="status"></span></div>` : '';
+// Shrink a picture on the phone before saving: square crop, 320 × 320 JPEG (about 20–40 KB)
+async function shrinkPhoto(file){
+  let src; try{ src = await createImageBitmap(file, { imageOrientation:'from-image' }); }
+  catch(e){ src = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); }); }
+  const w = src.width, h = src.height, side = Math.min(w, h), N = 320, c = document.createElement('canvas'); c.width = c.height = N;
+  const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, (w - side) / 2, (h - side) / 2, side, side, 0, 0, N, N);
+  let q = .82, out = c.toDataURL('image/jpeg', q); while (out.length > 90000 && q > .4){ q -= .1; out = c.toDataURL('image/jpeg', q); }
+  return out;
+}
+document.addEventListener('change', async e => {
+  const t = e.target; if (!t.classList?.contains('photoIn') || !t.files?.[0]) return;
+  const pid = t.dataset.pid, msg = m => { const el = document.getElementById('phMsg-' + pid); if (el) el.textContent = m; };
+  msg('Saving…');
+  try{ const img = await shrinkPhoto(t.files[0]); const st = await queued(setDoc(doc(fs, 'photos/' + pid), { img, by:shortName(S.me)||'', at:now() }), 'The photo');
+    msg(st === 'queued' ? 'Saved on this phone. It will send when you have signal.' : 'Photo saved.'); }
+  catch(err){ msg(err?.code === 'permission-denied' ? noWrite : 'Couldn’t use that picture. Try a different one.'); }
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-photodel]'); if (!b) return;
+  if (!await ask('Remove this profile photo?')) return;
+  try{ await deleteDoc(doc(fs, 'photos/' + b.dataset.photodel)); }catch(err){ alert(noWrite); }
+});
 
 V.members = () => {
   const q = (S.edit.mq || '').toLowerCase();
@@ -240,12 +269,12 @@ V.member = pid => {
   const p = S.priv[pid] || {};
   const mine = S.prof?.pid === pid, canEdit = isLeaderRole();
   if (!canEdit && !isNew){
-    return `<main>${back('#members','Members')}<section class="card"><div class="photobox">${av(m)}<div><h2 style="margin:0">${esc(fullName(m))}</h2><div class="muted">Handicap Index ${fmtIdx(m.index)}</div></div></div></section></main>`;
+    return `<main>${back('#members','Members')}<section class="card"><div class="photobox">${av(m, true)}<div><h2 style="margin:0">${esc(fullName(m))}</h2><div class="muted">Handicap Index ${fmtIdx(m.index)}</div></div></div></section></main>`;
   }
   const u = Object.values(S.users).find(x => x.pid === pid);
   return `<main>${back('#members','Members')}
-    <section class="card"><h2>${isNew ? 'Add member' : esc(fullName(m))}</h2>
-    <form class="form" id="mForm" data-pid="${esc(pid)}">
+    <section class="card">${isNew ? '<h2>Add member</h2>' : `<div class="photobox">${av(m, true)}<h2 style="margin:0">${esc(fullName(m))}</h2></div>${photoCtl(pid)}`}
+    <form class="form" id="mForm" data-pid="${esc(pid)}" style="margin-top:12px">
       <div class="grid2"><label>First name<input type="text" name="first" value="${esc(m.first)}" required></label><label>Last name<input type="text" name="last" value="${esc(m.last)}" required></label></div>
       <div class="grid2"><label>Nickname<input type="text" name="nick" value="${esc(m.nick)}"></label><label>Handicap Index<input type="text" inputmode="decimal" name="index" value="${m.index ?? ''}"></label></div>
       <div class="grid2"><label>GHIN number<input type="text" inputmode="numeric" name="ghin" value="${esc(m.ghin||'')}"></label>
@@ -332,7 +361,7 @@ function courseForm(c){
 V.me = () => {
   const m = S.me, p = S.priv[S.prof?.pid] || {};
   return `<main><div class="pagehead"><h1>Me</h1></div>
-    ${m ? `<section class="card"><div class="photobox">${av(m)}<div><h2 style="margin:0">${esc(fullName(m))}</h2><div class="muted">Handicap Index ${fmtIdx(m.index)} · ${roleName(role())}${isGC()?' · Game Coordinator':''}</div></div></div></section>
+    ${m ? `<section class="card"><div class="photobox">${av(m, true)}<div><h2 style="margin:0">${esc(fullName(m))}</h2><div class="muted">Handicap Index ${fmtIdx(m.index)} · ${roleName(role())}${isGC()?' · Game Coordinator':''}</div></div></div>${photoCtl(m.pid)}</section>
     <section class="card"><h2>My tees</h2><form class="form" id="meTee">
       <label>Usual tee<select name="teePref"><option value="default"${m.teePref!=='alternate'?' selected':''}>Default tees</option><option value="alternate"${m.teePref==='alternate'?' selected':''}>Alternate tees</option></select></label>
       <div class="row"><button class="btn" type="submit">Save</button><span class="small" id="meTeeMsg" role="status"></span></div></form>
@@ -495,7 +524,7 @@ function lineup(r){
     out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
   return out.sort((a,b) => (a.at||'').localeCompare(b.at||''));
 }
-const avatarRow = ids => `<div class="avatars">${ids.map(id => { const m = S.members[id]; return `<div class="avwrap"><div class="av sm">${esc(m ? initials(m) : 'G')}</div><span>${esc(shortOf(id))}</span></div>`; }).join('')}</div>`;
+const avatarRow = ids => `<div class="avatars">${ids.map(id => { const m = S.members[id]; return `<div class="avwrap">${av(m)}<span>${esc(shortOf(id))}</span></div>`; }).join('')}</div>`;
 
 /* ---- Home: cards with the critical information ---- */
 V.home = () => {
