@@ -420,12 +420,15 @@ td.wrap{white-space:normal}
 .sprow{display:grid;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}.sprow:last-child{border-bottom:0}
 .sprow .name{font-weight:700}.sprow .name .small{font-weight:400}
 .spctl{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.spctl select{flex:1;min-width:150px;margin:0}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:90px;z-index:60;max-width:92vw;background:#1d2417;color:#fff;padding:12px 16px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.35);font-size:15px}
+.toast.bad{background:#8b1d1d}
+#offBar{position:fixed;top:0;left:0;right:0;z-index:55;background:#5a4300;color:#fff4d6;padding:8px 14px;font-size:14px;text-align:center}
 </style>
 </head>
 <body class="gated">
 <div id="gate" class="gate"><div class="gbox"><img src="fpg-logo.jpg" alt="" class="glogo"><p class="muted">Loading…</p></div></div>
 <div class="app"><div id="view"></div></div>
 <nav id="tabs" class="tabbar" aria-label="Main"></nav>
-<script type="module" src="app.js?v=20261216214103"></script>
+<script type="module" src="app.js?v=20261216215438"></script>
 </body>
 </html>

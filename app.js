@@ -3,7 +3,7 @@
    Sign-in, members, courses, sign-up, pairings, scoring, games, payouts
    ============================================================ */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { initializeFirestore, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, clearIndexedDbPersistence, terminate, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, createUserWithEmailAndPassword, sendEmailVerification } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 
 const firebaseConfig = {
@@ -21,12 +21,34 @@ const BOOT_UIDS = ['ZElkG6hzHoa1khWYd6vGDzcYVNy2'];
 const MOTTO = 'Good Golf, Good Friends, Good Times';
 
 const app = initializeApp(firebaseConfig);
-const fs = initializeFirestore(app, { ignoreUndefinedProperties: true });
+// Offline cache on the phone: reopening the app only downloads what changed, and scores entered with no signal
+// are kept on the phone and sent when signal returns. Browsers without storage (private mode) fall back to memory.
+let fs;
+try{ fs = initializeFirestore(app, { ignoreUndefinedProperties: true, localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
+catch(e){ fs = initializeFirestore(app, { ignoreUndefinedProperties: true }); }
 const auth = getAuth(app);
+// Sign out: also wipe this phone's saved copy of the club's data
+async function signOutAndWipe(){ try{ await signOut(auth); }catch(e){}
+  try{ await terminate(fs); await clearIndexedDbPersistence(fs); }catch(e){}
+  location.hash = '#home'; location.reload(); }
 // second instance so a leader can create someone else's login without being signed out
 const auth2 = getAuth(initializeApp(firebaseConfig, 'invite'));
 
 /* ---------- helpers ---------- */
+// A save to the server, allowing for no signal. Resolves 'sent' once the server has it, or 'queued' if it's
+// still on its way after a few seconds (kept on the phone). If the server later refuses it, a notice says so.
+function queued(p, what = 'A save'){
+  p.catch(err => toast(`${what} was refused by the server${err?.code === 'permission-denied' ? ' (no permission, e.g. someone else is scoring this group now)' : ''}. Check it and enter it again.`, true));
+  return Promise.race([p.then(() => 'sent'), new Promise(r => setTimeout(() => r('queued'), navigator.onLine ? 4000 : 300))]);
+}
+function toast(msg, bad){ const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.setAttribute('role', 'alert'); t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), bad ? 12000 : 4000); }
+const offlineNote = 'Saved on this phone. It will send when you have signal.';
+function netBanner(){ let b = document.getElementById('offBar');
+  if (navigator.onLine){ if (b) b.remove(); return; }
+  if (!b){ b = document.createElement('div'); b.id = 'offBar'; b.setAttribute('role', 'status'); b.textContent = 'No signal. Scores you enter are kept on this phone and sent when signal comes back.'; document.body.appendChild(b); } }
+addEventListener('online', () => { netBanner(); toast('Back online. Sending anything saved on this phone.'); });
+addEventListener('offline', netBanner);
+setTimeout(netBanner, 500);
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const now = () => new Date().toISOString();
@@ -143,7 +165,7 @@ gate.addEventListener('click', async e => {
   } else if (t.id === 'gResend'){
     try{ await sendEmailVerification(auth.currentUser); say('gMsg','Sent again. Check your inbox and spam.'); }catch(err){ say('gMsg', em(err)); }
   } else if (t.id === 'gReload'){ await auth.currentUser.reload(); await auth.currentUser.getIdToken(true); start(auth.currentUser); }
-  else if (t.id === 'gOut'){ await signOut(auth); }
+  else if (t.id === 'gOut'){ await signOutAndWipe(); }
 });
 
 let unsubs = [];
@@ -1287,18 +1309,18 @@ document.addEventListener('click', async e => {
           if (c.idx == null && RG0.by[id]?.index != null) upd.idx = +RG0.by[id].index;
           if (D.h <= 9 && c.v9 && c.holes?.[D.h] !== v) upd.v9 = false; if (c.final && c.holes?.[D.h] !== v) upd.final = false;
           bt.set(doc(fs, `live/${date}/cards/${id}`), upd, { merge:true }); });
-        await bt.commit(); const h = D.h, RG = roundGames(date), par3 = RG.by[Object.keys(D.v)[0]].H[h-1].par === 3;
-        if (!par3 && h < 18) S.edit.hole = h + 1; S.edit.draft = null; render(); say('scMsg', `Hole ${h} saved.${par3 ? ' Closest to the pin below.' : ''}`);
+        const st = await queued(bt.commit(), `Hole ${D.h}`); const h = D.h, RG = roundGames(date), par3 = RG.by[Object.keys(D.v)[0]].H[h-1].par === 3;
+        if (!par3 && h < 18) S.edit.hole = h + 1; S.edit.draft = null; render(); const m = `Hole ${h} ${st === 'queued' ? 'saved on this phone. It will send when you have signal.' : 'saved.'}${par3 ? ' Closest to the pin below.' : ''}`; say('scMsg', m); setTimeout(() => say('scMsg', m), 400);
       }catch(err){ say('scMsg', err?.code === 'permission-denied' ? 'Only this group’s app scorer can save. Tap “Take over scoring” if that’s you now.' : noWrite); } return; }
     case 'okF9': case 'okB9': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), ids = pubGroups(date)[gi].ids, bt = writeBatch(fs);
       ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), b.id === 'okF9' ? { v9:true } : { v9:true, final:true, finalBy:shortName(S.me)||'', finalAt:now() }, { merge:true }));
-      try{ await bt.commit(); if (b.id === 'okF9') S.edit.hole = 10; else S.edit.fixing = false; render(); }catch(err){ alert(noWrite); } return; }
+      try{ const st = await queued(bt.commit(), 'The card check'); if (b.id === 'okF9') S.edit.hole = 10; else S.edit.fixing = false; render(); if (st === 'queued') toast(offlineNote); }catch(err){ alert(noWrite); } return; }
     case 'reopen': { const gi = S.edit.scoreG ?? groupOf(date, S.prof?.pid), bt = writeBatch(fs);
       pubGroups(date)[gi].ids.forEach(id => bt.set(doc(fs, `live/${date}/cards/${id}`), { final:false }, { merge:true }));
       try{ await bt.commit(); }catch(err){ alert(noWrite); } return; }
     case 'ctpSet': { const id = $('#ctpWho').value, h = b.dataset.h, cur = liveOf(date).meta?.ctp?.[h];
       if (cur && cur.id !== id && !await ask(`Replace ${nameOf(cur.id)} as closest on hole ${h}?`)) return;
-      try{ await setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true });
+      try{ const st = await queued(setDoc(doc(fs, `live/${date}`), { ctp:{ [h]:{ id, g:+b.dataset.g, by:shortName(S.me)||'', at:now() } } }, { merge:true }), 'Closest to the pin'); if (st === 'queued') toast(offlineNote);
         if (+h < 18){ S.edit.hole = +h + 1; S.edit.draft = null; } render(); const m = `${shortOf(id)} is closest on hole ${h}.${+h < 18 ? ` Now on hole ${+h + 1}.` : ''}`; say('scMsg', m); setTimeout(() => say('scMsg', m), 400); }catch(err){ alert(noWrite); } return; }
     case 'ctpNext': { const h = +b.dataset.h; if (h < 18){ S.edit.hole = h + 1; S.edit.draft = null; } render(); return; }
     case 'ctpClr': { const m = { ...(liveOf(date).meta?.ctp || {}) }; delete m[b.dataset.h];
@@ -1532,9 +1554,9 @@ document.addEventListener('click', async e => {
         ids.forEach(id => bt.delete(doc(fs, `side/${sid}/players/${id}`))); bt.delete(doc(fs, `side/${sid}`)); await bt.commit(); location.hash = '#side'; }catch(err){ alert(noWrite); } return; }
     case 'sSave': { const sid = b.dataset.sid, D = S.edit.sDraft; if (!D) return; say('sMsg', 'Saving…');
       try{ const bt = writeBatch(fs); Object.entries(D.v).filter(([,v]) => Number.isFinite(v)).forEach(([id, v]) => bt.set(doc(fs, `side/${sid}/players/${id}`), { holes:{ [D.h]:v }, by, at }, { merge:true }));
-        await bt.commit(); const h = D.h, L = sideRows(sid), par3 = L[0]?.H[h-1]?.par === 3; if (!par3 && h < 18) S.edit.sHole = h + 1; S.edit.sDraft = null; render(); say('sMsg', `Hole ${h} saved.`); }catch(err){ say('sMsg', noWrite); } return; }
+        const st = await queued(bt.commit(), `Hole ${D.h}`); const h = D.h, L = sideRows(sid), par3 = L[0]?.H[h-1]?.par === 3; if (!par3 && h < 18) S.edit.sHole = h + 1; S.edit.sDraft = null; render(); const m = `Hole ${h} ${st === 'queued' ? 'saved on this phone. It will send when you have signal.' : 'saved.'}`; say('sMsg', m); setTimeout(() => say('sMsg', m), 400); }catch(err){ say('sMsg', noWrite); } return; }
     case 'sCtpSet': { const sid = b.dataset.sid, h = b.dataset.h, id = $('#sCtpWho').value;
-      try{ await setDoc(doc(fs, `side/${sid}`), { ctpW:{ [h]:id } }, { merge:true }); if (+h < 18){ S.edit.sHole = +h + 1; S.edit.sDraft = null; } render(); }catch(err){ alert(noWrite); } return; }
+      try{ const st = await queued(setDoc(doc(fs, `side/${sid}`), { ctpW:{ [h]:id } }, { merge:true }), 'Closest to the pin'); if (st === 'queued') toast(offlineNote); if (+h < 18){ S.edit.sHole = +h + 1; S.edit.sDraft = null; } render(); }catch(err){ alert(noWrite); } return; }
     case 'sNext': S.edit.sHole = +b.dataset.h + 1; S.edit.sDraft = null; render(); return;
     case 'mGo': { const sel = S.edit.mSel; setMatch(b.dataset.d, { ids:[...sel.ids], stk:sel.stk, skins:sel.skins }); S.edit.mEdit = null; S.edit.mSel = null; render(); return; }
     case 'mEdit': S.edit.mEdit = b.dataset.d; S.edit.mSel = null; render(); return;
@@ -1658,7 +1680,7 @@ document.addEventListener('click', async e => {
   if (b.classList.contains('teepick')){ S.edit.tee = b.dataset.tee; render(); return; }
   if (b.classList.contains('copy')){ try{ await navigator.clipboard.writeText(b.dataset.copy); say('copyMsg', `Copied ${b.dataset.copy}`); }catch(_){ say('copyMsg', b.dataset.copy); } return; }
   switch (b.id){
-    case 'signOut': await signOut(auth); return;
+    case 'signOut': await signOutAndWipe(); return;
     case 'pwReset': try{ await sendReset(S.user.email); say('accMsg', `Sent to ${S.user.email}. Check spam too.`); }catch(err){ say('accMsg','Could not send. Try again later.'); } return;
     case 'histReload': S.audit = null; render(); return;
     case 'cEdit': S.edit.courseKey = b.dataset.key; S.edit.courseForm = true; S.edit.cTees = null; render(); return;
