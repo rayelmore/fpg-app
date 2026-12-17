@@ -131,6 +131,21 @@ service cloud.firestore {
         && scorerOf(date, string(request.resource.data.group)) && inGroup(date, string(request.resource.data.group), id);
     }
 
+    // Side rounds: any member sets one up; the organizer and leaders manage it; players in it keep score.
+    // Kept apart from rounds, results, quotas and standings.
+    function sideBy(id) { return get(/databases/$(database)/documents/side/$(id)).data.byPid == me().pid; }
+    function inSide(id) { return exists(/databases/$(database)/documents/side/$(id)/players/$(me().pid)); }
+    match /side/{id} {
+      allow read: if active();
+      allow create: if active() && request.resource.data.byPid == me().pid;
+      allow update, delete: if lead() || (active() && resource.data.byPid == me().pid);
+      allow update: if active() && inSide(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ctpW']);
+    }
+    match /side/{id}/players/{pid} {
+      allow read: if active();
+      allow write: if lead() || (active() && (sideBy(id) || inSide(id) || pid == me().pid));
+    }
+
     // Change History: leaders add entries, only Ray reads, nobody edits or erases
     match /auditlog/{id} {
       allow create: if lead() && request.resource.data.uid == request.auth.uid;

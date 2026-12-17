@@ -174,6 +174,7 @@ async function start(user){
   sub(collection(fs, 'history'), s => { S.hist = {}; s.docs.forEach(d => S.hist[d.id] = { date:d.id, ...d.data() }); render(); });
   sub(doc(fs, 'settings/standings'), s => { S.standings = s.exists() ? s.data() : null; render(); });
   sub(doc(fs, 'settings/potm'), s => { S.potm = s.exists() ? s.data() : null; render(); });
+  sub(collection(fs, 'side'), s => { S.side = {}; s.docs.forEach(d => S.side[d.id] = { id:d.id, ...d.data() }); render(); });
   sub(doc(fs, 'settings/gc'), s => { S.gc = s.exists() ? s.data() : null; watchLeaderData(); render(); });
   sub(doc(fs, 'users/'+user.uid), s => { if (s.exists()){ S.prof = s.data(); if (S.prof.role === 'disabled') signOut(auth); watchLeaderData(); render(); } });
   // my own private record (payment handle) is readable by me
@@ -483,7 +484,7 @@ V.home = () => {
   let h = hero + '<main>';
   if (!m) h += `<div class="banner">Your login isn’t linked to a member record yet. ${isAdmin() ? 'Load the member list under Admin → Import data.' : 'Ask Ray to finish setting up the member list.'}</div>`;
   if (isGC()) h += `<div class="banner good">You’re the Game Coordinator for ${esc(S.gc.label || 'this round')}. <a href="#manage/${esc(S.gc.date || r?.date || '')}">Check in payments</a></div>`;
-  h += nextCard(r) + playingCard(r) + scheduleCard(r) + lastCard() + standingsCard() + potmCard() + teesCard();
+  h += sideTodayCard() + nextCard(r) + playingCard(r) + scheduleCard(r) + lastCard() + standingsCard() + potmCard() + teesCard();
   return h + '</main>';
 };
 function nextCard(r){
@@ -542,6 +543,10 @@ function standingsCard(){
     <div class="small muted" style="margin-top:6px">Total over quota for the month. Members need 3 rounds to win. ${lead ? `Leading with 3+: <b>${esc(lead.pid ? nameOf(lead.pid) : lead.name)}</b> ${lead.over>0?'+':''}${lead.over}.` : 'Nobody has 3 rounds yet.'}</div>
     <a class="btn ghost" href="#standings" style="margin-top:10px">Full standings &amp; scorecards</a>`, 'stand');
 }
+function sideTodayCard(){
+  const me = S.prof?.pid, T = sideList().filter(r => r.date === todayET()); if (!T.length) return '';
+  return card('Side rounds today', `<div class="list">${T.map(r => `<a class="li" href="#sround/${esc(r.id)}"><div class="name">${esc(r.courseName)}<div class="small muted">${r.time ? fmtTime(r.time) + ' · ' : ''}${r.net ? 'Net' : 'Gross'}</div></div><span class="chev">›</span></a>`).join('')}</div>`, 'side');
+}
 function potmCard(){
   const p = S.potm; if (!p || !(p.winners||[]).length) return '';
   const mon = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month:'short' });
@@ -566,7 +571,9 @@ V.schedule = () => {
   const up = all.filter(r => r.date >= t && r.status !== 'final'), past = all.filter(r => !(r.date >= t && r.status !== 'final')).reverse();
   const row = r => `<a class="li li2" href="#round/${r.date}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div><div class="name">${esc(r.courseName)}</div><div class="small muted">${fmtDay(r.date,{weekday:'long'})} · ${fmtTime(r.firstTee)}${r.greenFee ? ` · ${money(+r.greenFee)}` : ''}</div></div><span class="muted">›</span></a>`;
   const hist = Object.values(S.hist).sort((a,b) => b.date.localeCompare(a.date));
+  const sT = sideList().filter(r => r.date >= todayET()).length;
   return `<main><div class="pagehead"><h1>Schedule</h1>${isLeaderRole() ? '<a class="btn ghost" href="#roundedit/new">Add round</a>' : ''}</div>
+    <a class="btn gold" href="#side" style="margin:0 0 12px">Side rounds${sT ? ` <span class="pill" style="margin-left:6px">${sT} coming up</span>` : ''}</a>
     <section class="card list" style="padding:6px 18px">${up.map(row).join('') || '<p class="muted">No upcoming rounds.</p>'}</section>
     ${hist.length ? `<h2 class="sect">Past results</h2><section class="card list" style="padding:6px 18px">${hist.map(h => `<a class="li li2" href="#past/${h.date}"><div class="sdate"><b>${fmtDay(h.date,{day:'numeric'})}</b><span>${fmtDay(h.date,{month:'short'})}</span></div><div><div class="name">${esc(h.course)}</div><div class="small muted">${(h.players||[]).length} players</div></div><span class="muted">›</span></a>`).join('')}</section>` : ''}
     ${past.length ? `<h2 class="sect">Earlier rounds</h2><section class="card list" style="padding:6px 18px">${past.map(row).join('')}</section>` : ''}</main>`;
@@ -703,6 +710,8 @@ V.tees = () => `<main>${back()}<div class="pagehead"><h1>Your tees</h1></div>${S
 /* ---- Player scorecard pop-up (leaderboard, results, standings) — like the 3G app ---- */
 S.scOpen = null;
 function scData(date, id){
+  if (String(date).startsWith('side:')){ const sid = date.slice(5), sr = S.side[sid], x = sr && sideRows(sid).find(q => q.id === id); if (!x) return null;
+    return { name:x.name, course:sr.courseName, tee:x.tee?.name, strokes: sr.net ? x.strokes : null, index:null, H:x.H.map(h => ({ par:h.par, g:h.g, p:null, s:h.s })), pts:null, gross:x.gross, quota:null, diff:null, group:null, thru:x.thru, side:true, toPar:x.toPar, netPar:sr.net ? x.netPar : null }; }
   const r = S.rounds[date], LV = S.live?.[date];
   if (r && LV && LV.cards?.[id]?.holes && Object.keys(LV.cards[id].holes).length){
     const RG = roundGames(date), p = RG.by[id]; if (p) return { name:nameOf(id), course:r.courseName, tee:p.tee?.name, strokes:p.strokes, index:p.index,
@@ -725,15 +734,15 @@ function scModal(){
   const cls = x => { if (x.g == null) return ''; const dd = x.p != null ? 2 - x.p : x.par ? x.g - (x.s||0) - x.par : null; if (dd == null) return ''; return dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''; };
   const cell = (x,i) => `<div>H${i+1}${x.par ? ` · P${x.par}` : ''}<b class="${cls(x)}">${x.g ?? '·'}${x.s ? '<sup>•</sup>' : ''}</b><em>${x.p != null ? x.p + (x.p === 1 ? ' pt' : ' pts') : ''}</em></div>`;
   const nine = (a,b) => { const S9 = d.H.slice(a,b); const pr = S9.reduce((t,x) => t + (x.par||0), 0), g = S9.reduce((t,x) => t + (x.g||0), 0), pt = S9.reduce((t,x) => t + (x.p||0), 0);
-    return `<div class="sum">${a ? 'IN' : 'OUT'}${pr ? ` · P${pr}` : ''}<b>${g || '·'}</b><em>${pt} pts</em></div>`; };
+    return `<div class="sum">${a ? 'IN' : 'OUT'}${pr ? ` · P${pr}` : ''}<b>${g || '·'}</b><em>${d.side ? '' : pt + ' pts'}</em></div>`; };
   const parTot = d.H.reduce((t,x) => t + (x.par||0), 0);
   return `<div class="scm" id="scm" role="dialog" aria-modal="true" aria-label="${esc(d.name)} scorecard"><div class="box">
-    <div class="hd"><div><b>${esc(d.name)}</b><small>${fmtDay(o.d,{weekday:'short',month:'short',day:'numeric',year:'numeric'})} · ${esc(d.course||'')}${d.tee ? ` · ${esc(d.tee)}` : ''}</small></div><button class="x" id="scmX" aria-label="Close">×</button></div>
-    <div class="tl">${tile('Points', d.pts ?? '—')}${tile('Gross', d.gross || '—')}${tile('Quota', d.quota ?? '—')}${tile('+/− Quota', d.diff == null ? '—' : (d.diff > 0 ? '+' : '') + d.diff, d.diff == null ? '' : `color:${d.diff < 0 ? '#c62828' : 'var(--green-2)'}`)}${tile('Group', d.group ?? '—')}</div>
+    <div class="hd"><div><b>${esc(d.name)}</b><small>${fmtDay(String(o.d).startsWith('side:') ? S.side[o.d.slice(5)]?.date : o.d,{weekday:'short',month:'short',day:'numeric',year:'numeric'})} · ${esc(d.course||'')}${d.tee ? ` · ${esc(d.tee)}` : ''}</small></div><button class="x" id="scmX" aria-label="Close">×</button></div>
+    <div class="tl">${d.side ? `${tile('Gross', d.gross || '—')}${tile('To par', d.thru ? parStr(d.toPar) : '—')}${d.netPar != null ? tile('Net', d.thru ? parStr(d.netPar) : '—') : ''}${tile('Holes', d.thru)}</div><div style="display:none">` : ''}${tile('Points', d.pts ?? '—')}${tile('Gross', d.gross || '—')}${tile('Quota', d.quota ?? '—')}${tile('+/− Quota', d.diff == null ? '—' : (d.diff > 0 ? '+' : '') + d.diff, d.diff == null ? '' : `color:${d.diff < 0 ? '#c62828' : 'var(--green-2)'}`)}${tile('Group', d.group ?? '—')}</div>
     ${d.index != null || d.strokes != null ? `<div class="small muted" style="padding:6px 16px 0">${d.index != null ? `Index ${d.index}` : ''}${d.strokes != null ? ` · ${d.strokes} strokes (• stroke hole)` : ''}</div>` : ''}
     ${has ? `<div class="small" style="padding:8px 16px 4px;font-weight:800;color:var(--muted)">HOLE BY HOLE</div>
       <div class="hg">${d.H.slice(0,9).map((x,i) => cell(x,i)).join('')}${nine(0,9)}${d.H.slice(9).map((x,i) => cell(x,i+9)).join('')}${nine(9,18)}</div>
-      <div class="tot"><span>TOTAL${parTot ? ` · Par ${parTot}` : ''}</span><b>${d.gross} <small>gross</small> · ${d.pts} <small>pts</small></b></div>
+      <div class="tot"><span>TOTAL${parTot ? ` · Par ${parTot}` : ''}</span><b>${d.gross} <small>gross</small> · ${d.side ? `${parStr(d.toPar)}${d.netPar != null ? ` <small>net ${parStr(d.netPar)}</small>` : ''}` : `${d.pts} <small>pts</small>`}</b></div>
       ${parTot ? '' : '<div class="small muted" style="padding:6px 16px">This course’s pars aren’t in the app yet, so par and colors aren’t shown.</div>'}`
       : '<div class="small muted" style="padding:12px 16px">Hole-by-hole scores weren’t kept for this round. Only the totals came over from the old app.</div>'}
     <div style="height:14px"></div></div></div>`;
@@ -1117,14 +1126,16 @@ V.live = date => {
   const P = [...RG.P].sort((a,b) => b.pts - a.pts || b.thru - a.thru);
   const tab = S.edit.lbTab || 'board', T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-lbtab="${k}">${n}</button>`;
   let body = '';
-  if (tab === 'board') body = `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
+  if (tab === 'board' && S.edit.lbMode === 'match') body = matchHTML(date, RG.P.map(p => ({ id:p.id, name:shortOf(p.id), tee:p.tee, H:p.H.map(x => ({ par:x.par, g:x.g })) })));
+  else if (tab === 'board') body = `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
     ${P.map((p,i) => `<tr data-sco="${esc(p.id)}" data-scod="${date}" tabindex="0" style="cursor:pointer"${p.id === me ? ' class="sel"' : ''}><td>${i+1}</td><td class="wrap">${esc(shortOf(p.id))}${p.final ? ' ✓' : ''}<div class="small muted">G${p.group+1} · ${p.tee ? esc(p.tee.name) : ''} · ${p.strokes ?? 0} str</div></td><td class="num">${p.thru === 18 ? 'F' : p.thru || '—'}</td><td class="num"><b>${p.pts}</b></td><td class="num ${p.diff == null ? '' : p.diff >= 0 ? 'up' : 'down'}">${p.diff == null ? '—' : (p.diff > 0 ? '+' : '') + p.diff}</td></tr>`).join('')}</tbody></table></div>
     <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved. Tap a player for their scorecard.</p>`;
   if (tab === 'games') body = gamesHTML(RG, date);
   if (tab === 'card') body = cardsHTML(RG, date);
   return `<main>${back('#round/'+date,'Round')}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
     <div class="muted">${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
-    <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>${body}
+    <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>
+    ${tab === 'board' ? `<div class="seg" role="group" aria-label="Show"><button data-lbm="all" aria-pressed="${S.edit.lbMode !== 'match'}">Everyone</button><button data-lbm="match" aria-pressed="${S.edit.lbMode === 'match'}">My match</button></div>` : ''}${body}
     ${isLead() && !final && isPractice(date) ? `<button class="btn ghost" id="pracFill" data-date="${date}" style="margin-top:12px">Practice: fill every unplayed hole with made-up scores</button>` : ''}
     ${isLead() && !final ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
     ${final ? `<div class="row" style="margin-top:12px"><a class="btn ghost" href="#report/${date}">Round report (PDF)</a>${isLead() ? `<button class="btn ghost" id="unfinal" data-date="${date}">Reopen for corrections</button>` : ''}</div>` : ''}</main>`;
@@ -1317,11 +1328,251 @@ async function checkVersion(){
 setTimeout(checkVersion, 3000); setInterval(checkVersion, 5 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkVersion(); });
 
+/* ============================================================
+   Side rounds (ad hoc rounds any member sets up) and My match
+   Side rounds live only under side/{id} and side/{id}/players —
+   never rounds/, live/, history/, quotas, standings or payments.
+   ============================================================ */
+S.side = S.side || {}; S.sideP = {}; const sideW = {};
+function watchSide(id){
+  if (!id || sideW[id]) return;
+  sideW[id] = onSnapshot(collection(fs, `side/${id}/players`), s => { S.sideP[id] = {}; s.docs.forEach(d => S.sideP[id][d.id] = { id:d.id, ...d.data() }); render(); }, () => {});
+}
+const sideList = () => Object.values(S.side).filter(r => r && r.date).sort((a,b) => b.date.localeCompare(a.date) || String(b.time||'').localeCompare(String(a.time||'')));
+const sideCan = r => isLead() || (r && r.byPid === S.prof?.pid);
+const sideName = (id, sid) => { const p = S.sideP[sid]?.[id]; return p?.guest ? `${p.first} ${(p.last||'')[0]||''}. (G)` : shortOf(id); };
+const sideCourse = r => S.courses[r.courseKey];
+// Everyone in a side round, with tee, pars and the strokes they get (set per player; starts from the handicap when the round is net)
+function sideRows(sid){
+  const r = S.side[sid], c = r && sideCourse(r), P = Object.values(S.sideP[sid] || {});
+  return P.map(p => { const m = p.guest ? { gender:p.gender, index:p.index } : (S.members[p.id] || {});
+    const t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null);
+    const auto = r?.net ? (strokes(m.index, t) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
+    const x = { ...p, name:sideName(p.id, sid), tee:t, strokes:n, autoStrokes:auto };
+    const H = []; let gross = 0, toPar = 0, net = 0, thru = 0;
+    for (let i = 0; i < 18; i++){ const par = t?.pars?.[i], g = p.holes?.[i+1] ?? null, s = r?.net && t?.hcp?.[i] <= n ? 1 : 0;
+      H.push({ h:i+1, par, g, s, net: g == null ? null : g - s });
+      if (g != null && par){ gross += g; toPar += g - par; net += g - s - par; thru++; } }
+    return { ...x, H, gross, toPar, netPar:net, thru };
+  });
+}
+const parStr = n => n === 0 ? 'E' : (n > 0 ? '+' : '') + n;
+function sideGames(sid){
+  const r = S.side[sid], R = sideRows(sid), pay = {}, add = (id, k, a) => { if (!a) return; pay[id] = pay[id] || {}; pay[id][k] = (pay[id][k]||0) + a; };
+  // Skins: the FPG rule — par or better (net when the round is net), a tie kills the hole, value carries, whole pot split by skins won
+  const sp = R.filter(x => x.games?.skins), pot = (r?.skins || 0) * sp.length, holes = []; let carry = 0, units = 0, open = false;
+  for (let h = 1; h <= 18; h++){
+    if (!sp.length || open || sp.some(x => x.H[h-1].g == null)){ open = true; holes.push({ h, pending:true }); continue; }
+    const sc = sp.map(x => ({ id:x.id, v:x.H[h-1].net, par:x.H[h-1].par })), lo = Math.min(...sc.map(q => q.v)), w = sc.filter(q => q.v === lo);
+    if (w.length === 1 && lo <= w[0].par){ const u = 1 + carry; units += u; holes.push({ h, win:w[0].id, u }); carry = 0; } else { carry++; holes.push({ h }); }
+  }
+  const per = units ? pot / units : 0, wins = {}; holes.filter(x => x.win).forEach(x => wins[x.win] = (wins[x.win]||0) + x.u);
+  Object.entries(wins).forEach(([id,u]) => add(id, 'Skins', per * u));
+  // CTP: par 3s, par or better, pot split across the par 3s won
+  const cp = R.filter(x => x.games?.ctp), cpot = (r?.ctp || 0) * cp.length, ref = R.find(x => x.tee)?.tee, p3 = (ref?.pars||[]).map((p,i) => p === 3 ? i+1 : 0).filter(Boolean);
+  const W = r?.ctpW || {}, won = p3.filter(h => W[h]), each = won.length ? cpot / won.length : 0; won.forEach(h => add(W[h], 'CTP', each));
+  const fl = n => Math.floor(n * 100 + 1e-6) / 100; Object.values(pay).forEach(g => Object.keys(g).forEach(k => g[k] = fl(g[k])));
+  return { R, skins:{ n:sp.length, pot, holes, per, wins, carry, done:!open && sp.length > 0 }, ctp:{ n:cp.length, pot:cpot, p3, W, each }, pay };
+}
+
+/* ---- list + new side round ---- */
+V.side = () => {
+  const t = todayET(), L = sideList(), up = L.filter(r => r.date >= t), past = L.filter(r => r.date < t).slice(0, 10);
+  const row = r => `<a class="li" href="#sround/${esc(r.id)}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div class="name">${esc(r.courseName)}<div class="small muted">${r.time ? fmtTime(r.time) + ' · ' : ''}${r.net ? 'Net' : 'Gross'} · by ${esc(shortOf(r.byPid))}</div></div><span class="chev">›</span></a>`;
+  const nf = S.edit.sideNew;
+  return `<main>${back('#schedule','Schedule')}<div class="pagehead"><h1>Side rounds</h1>${!nf ? '<button class="btn" id="sideNew">New side round</button>' : ''}</div>
+    <p class="small muted" style="margin-top:-6px">Extra rounds any member can set up: skins and closest to the pin, scored in the app. They never count toward quotas, standings or Player of the Month.</p>
+    ${nf ? `<section class="card"><h2>New side round</h2><form id="sideForm" class="form">
+      <label>Date<input type="date" name="date" value="${t}" required></label>
+      <label>Tee time<input type="time" name="time" value="09:00"></label>
+      <label>Course<select name="course" required>${sortedCourses().map(c => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select></label>
+      <div class="row"><label style="flex:1">Skins buy-in ($)<input type="number" name="skins" min="0" max="100" value="10"></label><label style="flex:1">CTP buy-in ($)<input type="number" name="ctp" min="0" max="100" value="5"></label></div>
+      <fieldset style="border:0;padding:0;margin:6px 0"><legend><b>Scoring</b></legend>
+        <label class="mtog"><input type="radio" name="net" value="0" checked><span><b>Gross</b><br><span class="small muted">Everyone plays straight up, no strokes.</span></span></label>
+        <label class="mtog"><input type="radio" name="net" value="1"><span><b>Net, with strokes</b><br><span class="small muted">Strokes start from each player’s handicap. The organizer can change who gets strokes and how many.</span></span></label></fieldset>
+      <div class="row"><button class="btn" type="submit">Create</button><button class="btn ghost" type="button" id="sideCancel">Cancel</button><span class="small" id="sideMsg" role="status"></span></div></form></section>` : ''}
+    <section class="card list" style="padding:6px 14px"><h2 style="margin:8px 0">Today &amp; upcoming</h2>${up.map(row).join('') || '<p class="small muted">None yet.</p>'}</section>
+    ${past.length ? `<section class="card list" style="padding:6px 14px"><h2 style="margin:8px 0">Recent</h2>${past.map(row).join('')}</section>` : ''}</main>`;
+};
+
+/* ---- one side round: players, scoring, leaderboard, games ---- */
+V.sround = sid => {
+  const r = S.side[sid]; if (!r) return `<main>${back('#side','Side rounds')}<p class="muted">Side round not found.</p></main>`;
+  watchSide(sid);
+  const me = S.prof?.pid, P = S.sideP[sid] || {}, inIt = !!P[me], can = sideCan(r), c = sideCourse(r);
+  const tab = S.edit.sTab || (inIt && r.date === todayET() ? 'score' : 'players'), T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-stab="${k}">${n}</button>`;
+  let body = '';
+  if (tab === 'players') body = sidePlayersHTML(sid, r, P, can, me, c);
+  if (tab === 'score') body = inIt || can ? sideScoreHTML(sid, r) : '<p class="muted">Join the round to keep score.</p>';
+  if (tab === 'board') body = sideBoardHTML(sid, r);
+  if (tab === 'games') body = sideGamesHTML(sid, r);
+  return `<main>${back('#side','Side rounds')}<div class="pagehead"><h1>Side round</h1></div>
+    <div class="muted">${esc(r.courseName)} · ${fmtDay(r.date,{weekday:'long',month:'short',day:'numeric'})}${r.time ? ' · ' + fmtTime(r.time) : ''} · ${r.net ? 'Net' : 'Gross'} · skins ${money(r.skins||0)}, CTP ${money(r.ctp||0)}</div>
+    <div class="tabs2">${T('players','Players')}${T('score','Score')}${T('board','Leaderboard')}${T('games','Games')}</div>${body}</main>`;
+};
+function sidePlayersHTML(sid, r, P, can, me, c){
+  const L = sideRows(sid), inIt = !!P[me];
+  const teeOpts = (x) => { const g = x.guest ? x.gender : (S.members[x.id]?.gender || 'M'); return (c?.tees||[]).filter(t => (t.gender||'M') === g).map(t => `<option value="${esc(t.key)}"${x.tee?.key === t.key ? ' selected' : ''}>${esc(t.name)} · ${t.yards} yd</option>`).join(''); };
+  const mayEdit = x => can || x.id === me || x.host === me;
+  return `<section class="card"><h2>Players (${L.length})</h2>
+    ${L.length ? `<div class="list">${L.map(x => `<div class="sprow"><div class="name">${esc(x.name)}${x.id === r.byPid ? ' <span class="small muted">organizer</span>' : ''}
+        <div class="small muted">${x.games?.skins ? 'Skins' : ''}${x.games?.skins && x.games?.ctp ? ' + ' : ''}${x.games?.ctp ? 'CTP' : ''}${!x.games?.skins && !x.games?.ctp ? 'No games' : ''}${r.net ? ` · ${x.strokes} stroke${x.strokes === 1 ? '' : 's'}${x.strokes !== x.autoStrokes ? ` (handicap ${x.autoStrokes})` : ''}` : ''}</div></div>
+      <div class="spctl">${mayEdit(x) ? `<select class="sTee" data-sid="${esc(sid)}" data-id="${esc(x.id)}" aria-label="${esc(x.name)} tee">${teeOpts(x)}</select>` : `<span class="small">${esc(x.tee?.name || '')}</span>`}
+      ${r.net && can ? `<label class="small" style="display:flex;align-items:center;gap:4px">Strokes<input class="sStk" data-sid="${esc(sid)}" data-id="${esc(x.id)}" type="number" min="0" max="18" value="${x.strokes}" style="width:56px"></label>` : ''}
+      ${mayEdit(x) ? `<button class="linkbtn danger" data-sleave="${esc(x.id)}" data-sid="${esc(sid)}">${x.id === me ? 'Leave' : 'Remove'}</button>` : ''}</div></div>`).join('')}</div>` : '<p class="small muted">Nobody yet.</p>'}
+    ${r.net ? `<p class="small muted">Net round: strokes start from each player’s handicap for their tee (max 18, one per hole on the hardest holes).${can ? ' As organizer you can change anyone’s strokes, including 0.' : ' The organizer can change them.'}</p>` : ''}
+    <div class="row" style="margin-top:10px">${!inIt ? `<button class="btn" id="sJoin" data-sid="${esc(sid)}">Join this round</button>` : ''}${inIt || can ? `<button class="btn ghost" id="sGuestOpen">Add a guest</button>` : ''}</div>
+    ${S.edit.sGuest ? `<form id="sGuestForm" class="form" data-sid="${esc(sid)}" style="margin-top:10px"><div class="row"><label style="flex:1">First<input name="first" required></label><label style="flex:1">Last<input name="last"></label></div>
+      <div class="row"><label style="flex:1">Handicap index<input name="index" inputmode="decimal" placeholder="e.g. 18.2"></label><label style="flex:1">Gender<select name="gender"><option value="M">M</option><option value="F">F</option></select></label></div>
+      <div class="row"><button class="btn" type="submit">Add guest</button><button class="btn ghost" type="button" id="sGuestClose">Cancel</button></div></form>` : ''}
+    ${!inIt ? `<p class="small muted">Joining puts you in skins and CTP. You can change that after.</p>` : `<div class="row" style="margin-top:10px"><label class="mtog"><input type="checkbox" class="sGame" data-sid="${esc(sid)}" data-g="skins"${P[me]?.games?.skins ? ' checked' : ''}><span>I’m in skins (${money(r.skins||0)})</span></label><label class="mtog"><input type="checkbox" class="sGame" data-sid="${esc(sid)}" data-g="ctp"${P[me]?.games?.ctp ? ' checked' : ''}><span>I’m in CTP (${money(r.ctp||0)})</span></label></div>`}
+    </section>
+    ${can ? `<section class="card"><h2>Organizer</h2><div class="row"><button class="btn ghost danger" id="sDel" data-sid="${esc(sid)}">Delete side round</button></div></section>` : ''}`;
+}
+function sideScoreHTML(sid, r){
+  const L = sideRows(sid); if (!L.length) return '<p class="muted">Add players first.</p>';
+  const me = S.prof?.pid, pick = S.edit.sPick?.[sid] || (L.length <= 4 ? L.map(x => x.id) : L.filter(x => x.id === me || x.host === me).map(x => x.id));
+  const mine = L.filter(x => pick.includes(x.id));
+  const hole = S.edit.sHole || Math.min(18, Math.min(...mine.map(x => x.thru), 18) + 1 || 1), par = mine[0]?.H[hole-1]?.par;
+  const D = S.edit.sDraft && S.edit.sDraft.sid === sid && S.edit.sDraft.h === hole ? S.edit.sDraft : (S.edit.sDraft = { sid, h:hole, v:Object.fromEntries(mine.map(x => [x.id, x.H[hole-1].g ?? x.H[hole-1].par])) });
+  const W = r.ctpW?.[hole];
+  return `<details class="card" style="padding:10px 14px"${S.edit.sPickOpen ? ' open' : ''}><summary class="small"><b>Scoring for:</b> ${mine.map(x => esc(x.name)).join(', ') || 'nobody'} <span class="muted">(change)</span></summary>
+      <div class="pick2" style="margin-top:8px">${L.map(x => `<label class="${pick.includes(x.id) ? 'on' : ''}"><input type="checkbox" data-spick="${esc(x.id)}" data-sid="${esc(sid)}"${pick.includes(x.id) ? ' checked' : ''}><span>${esc(x.name)}</span></label>`).join('')}</div></details>
+    <div class="row" style="justify-content:center"><label for="sHoleSel"><b>Hole</b></label><select id="sHoleSel">${Array.from({length:18},(_,i) => `<option value="${i+1}"${i+1 === hole ? ' selected' : ''}>${i+1} · par ${mine[0]?.H[i].par ?? ''}${mine.length && mine.every(x => x.H[i].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
+    <div class="steps">${mine.map((x,i) => { const v = D.v[x.id], dd = v - x.H[hole-1].par;
+      return `<div class="st ${i%2?'':'alt'}"><div><b>${esc(x.name)}</b><div class="small muted">${x.thru ? `${x.gross} (${parStr(x.toPar)}) thru ${x.thru}` : 'No holes yet'}</div></div>
+      <div class="stepper"><button data-sinc="${esc(x.id)}" data-by="-1" aria-label="${esc(x.name)} one less"${v <= 1 ? ' disabled' : ''}>−</button><output class="${dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''}">${v}</output><button data-sinc="${esc(x.id)}" data-by="1" aria-label="${esc(x.name)} one more"${v >= 15 ? ' disabled' : ''}>+</button></div></div>`; }).join('')}</div>
+    <div class="small muted" style="text-align:center">Enter the strokes each player actually took.${r.net ? ' Handicap strokes are applied automatically.' : ''}</div>
+    <div class="row" style="justify-content:center"><button class="btn big" id="sSave" data-sid="${esc(sid)}">Save hole ${hole}</button></div><div class="small" id="sMsg" role="status" style="text-align:center"></div>
+    ${par === 3 ? `<section class="card" style="border:2px solid var(--gold)"><h2>Closest to the Pin · Hole ${hole}</h2><p class="small">${W ? `Now closest: <b>${esc(sideName(W, sid))}</b>` : 'Nobody yet.'}</p>
+      ${(() => { const el = mine.filter(x => x.games?.ctp && x.H[hole-1].g != null && x.H[hole-1].g <= 3); return el.length ? `<div class="row"><select id="sCtpWho">${el.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select><button class="btn gold" id="sCtpSet" data-sid="${esc(sid)}" data-h="${hole}">Closest</button></div>` : '<p class="small muted">Save the hole first. Par or better to win.</p>'; })()}
+      ${hole < 18 ? `<button class="btn ghost" id="sNext" data-h="${hole}">Go to hole ${hole + 1}</button>` : ''}</section>` : ''}`;
+}
+function sideBoardHTML(sid, r){
+  const G = sideGames(sid), R = [...G.R].filter(x => x.thru).sort((a,b) => (r.net ? a.netPar - b.netPar : a.toPar - b.toPar) || b.thru - a.thru);
+  const mode = S.edit.sLb || 'all';
+  return `<div class="seg" role="group" aria-label="Show"><button data-slb="all" aria-pressed="${mode !== 'match'}">Everyone</button><button data-slb="match" aria-pressed="${mode === 'match'}">My match</button></div>
+    ${mode === 'match' ? matchHTML('side:' + sid, G.R) : `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Gross</th><th class="num">${r.net ? 'Net' : 'To par'}</th></tr></thead><tbody>
+    ${R.map((x,i) => `<tr data-sco="${esc(x.id)}" data-scod="side:${esc(sid)}" tabindex="0" style="cursor:pointer"><td>${i+1}</td><td>${esc(x.name)}${r.net ? `<div class="small muted">${x.strokes} str</div>` : ''}</td><td class="num">${x.thru === 18 ? 'F' : x.thru}</td><td class="num">${x.gross}</td><td class="num"><b>${parStr(r.net ? x.netPar : x.toPar)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No scores yet.</td></tr>'}</tbody></table></div>
+    <p class="small muted">Tap a player for their scorecard.</p>`}`;
+}
+function sideGamesHTML(sid, r){
+  const G = sideGames(sid), k = G.skins, c = G.ctp, nm = id => esc(sideName(id, sid));
+  const tot = Object.entries(G.pay).map(([id,g]) => ({ id, g, t:Object.values(g).reduce((a,b) => a + b, 0) })).sort((a,b) => b.t - a.t);
+  return `<section class="card"><h2>Skins</h2><div class="small muted" style="margin-top:-6px">${k.n} in · pot ${money(k.pot)} · ${r.net ? 'net' : 'gross'}, par or better, ties carry over</div>
+      <div class="list">${Object.entries(k.wins).map(([id,u]) => `<div class="li"><div class="name">${nm(id)}</div><span class="small muted">${u} skin${u>1?'s':''}</span><b>${money(k.per*u)}</b></div>`).join('') || '<div class="small muted">No skins won yet.</div>'}</div>
+      <div class="small" style="margin-top:6px">${k.holes.filter(x => !x.pending).map(x => x.win ? `<b>${x.h}</b>: ${nm(x.win)}${x.u > 1 ? ` (${x.u})` : ''}` : `${x.h}: —`).join(' · ')}</div></section>
+    <section class="card"><h2>Closest to the Pin</h2><div class="small muted" style="margin-top:-6px">${c.n} in · pot ${money(c.pot)} · split across par 3s won</div>
+      <div class="list">${c.p3.map(h => `<div class="li"><span class="small muted">Hole ${h}</span><div class="name">${c.W[h] ? nm(c.W[h]) : '—'}</div><b>${c.W[h] ? money(c.each) : ''}</b></div>`).join('')}</div></section>
+    <section class="card"><h2>Payouts</h2><div class="small muted" style="margin-top:-6px">Settle up among yourselves. Guest winnings go to the member who brought them.</div>
+      <div class="list">${tot.map(x => `<div class="li"><div class="name">${nm(x.id)}<div class="small muted">${Object.entries(x.g).map(([k,v]) => `${k} ${money(v)}`).join(', ')}</div></div><b>${money(x.t)}</b></div>`).join('') || '<div class="small muted">No winnings yet.</div>'}</div></section>`;
+}
+
+/* ---- My match: a private head-to-head with up to 4 others, strokes you set, front / back / overall (on this phone only) ---- */
+const MKEY = d => 'fpg-match-' + d;
+const getMatch = d => { try{ return JSON.parse(localStorage.getItem(MKEY(d)) || 'null'); }catch(e){ return S['mt' + d] || null; } };
+const setMatch = (d, v) => { S['mt' + d] = v; try{ v ? localStorage.setItem(MKEY(d), JSON.stringify(v)) : localStorage.removeItem(MKEY(d)); }catch(e){} };
+// rows: [{id, name, tee, H:[{par,g}]}] for everyone in the round
+function matchHTML(d, rows){
+  const me = S.prof?.pid, M = getMatch(d), pool = rows.filter(x => x.id !== me);
+  const editing = S.edit.mEdit === d || !M;
+  if (editing){
+    const sel = S.edit.mSel?.d === d ? S.edit.mSel : (S.edit.mSel = { d, ids:new Set(M?.ids || []), stk:{ ...(M?.stk || {}) }, skins:!!M?.skins });
+    const ids = [...sel.ids];
+    return `<section class="card"><h2>Set up your match</h2><p class="small muted" style="margin-top:-6px">Pick up to 4 players you have a bet with. You’re included. Then say who gets strokes and how many. Only you see this, on this phone.</p>
+      <div class="pick2">${pool.map(x => `<label class="${sel.ids.has(x.id) ? 'on' : ''}"><input type="checkbox" data-mpk="${esc(x.id)}"${sel.ids.has(x.id) ? ' checked' : ''}${!sel.ids.has(x.id) && ids.length >= 4 ? ' disabled' : ''}><span>${esc(x.name)}</span></label>`).join('') || '<p class="small muted">Nobody else in this round yet.</p>'}</div>
+      ${ids.length ? `<h3 style="margin:14px 0 4px;font-size:15px">Strokes</h3><p class="small muted" style="margin-top:0">Strokes go on the hardest holes for each player’s tee, one per hole (up to 18).</p>
+        <div class="list">${[me, ...ids].filter(id => rows.some(x => x.id === id)).map(id => { const x = rows.find(q => q.id === id); return `<div class="li"><div class="name">${esc(x.name)}${id === me ? ' (you)' : ''}</div><label class="small" style="display:flex;gap:6px;align-items:center">gets<input type="number" min="0" max="18" data-mstk="${esc(id)}" value="${sel.stk[id] || 0}" style="width:60px" aria-label="${esc(x.name)} strokes">strokes</label></div>`; }).join('')}</div>` : ''}
+      <label class="mtog" style="margin-top:10px"><input type="checkbox" id="mSk"${sel.skins ? ' checked' : ''}><span><b>We also play skins</b><br><span class="small muted">Lowest net score wins the hole outright, par or better. Ties mean no skin.</span></span></label>
+      <div class="row" style="margin-top:10px"><button class="btn" id="mGo" data-d="${esc(d)}"${ids.length ? '' : ' disabled'}>Show my match</button>${M ? `<button class="btn ghost" id="mCancel">Back</button><button class="btn ghost danger" id="mEnd" data-d="${esc(d)}">End match</button>` : ''}</div></section>`;
+  }
+  const ids = [me, ...M.ids].filter(id => rows.some(x => x.id === id));
+  const data = ids.map(id => { const x = rows.find(q => q.id === id), n = M.stk[id] || 0, hcp = x.tee?.hcp || [];
+    const H = x.H.map((h,i) => ({ ...h, s: hcp[i] <= n ? 1 : 0 })), tot = hs => { let st = 0, tp = 0, k = 0; hs.forEach(i => { const q = H[i]; if (q.g != null && q.par){ st += q.g - q.s; tp += q.g - q.s - q.par; k++; } }); return { st, tp, k }; };
+    const F = [0,1,2,3,4,5,6,7,8], B = [9,10,11,12,13,14,15,16,17];
+    return { id, name:x.name, n, H, f:tot(F), b:tot(B), t:tot([...F, ...B]) }; });
+  const lead = k => { const c = data.filter(x => x[k].k); if (c.length < 2) return new Set(); const lo = Math.min(...c.map(x => x[k].tp)); return new Set(c.filter(x => x[k].tp === lo).map(x => x.id)); };
+  const LF = lead('f'), LB = lead('b'), LT = lead('t');
+  const cell = (x,k,ls) => { const v = x[k], full = k === 't' ? 18 : 9; return v.k ? `<td class="${ls.has(x.id) ? 'lead' : ''}"><b>${v.st}</b><small>${parStr(v.tp)}${v.k < full ? ` · thru ${v.k}` : ''}</small></td>` : '<td class="muted">—</td>'; };
+  let skN = {}, skW = [];
+  if (M.skins){ data.forEach(x => skN[x.id] = 0);
+    for (let h = 0; h < 18; h++){ if (data.some(x => x.H[h].g == null)) continue; const v = data.map(x => ({ id:x.id, v:x.H[h].g - x.H[h].s, par:x.H[h].par })), lo = Math.min(...v.map(q => q.v)), w = v.filter(q => q.v === lo);
+      if (w.length === 1 && lo <= w[0].par){ skN[w[0].id]++; skW.push({ h:h+1, id:w[0].id }); } } }
+  const order = [...data].sort((a,b) => (a.t.k ? a.t.tp : 999) - (b.t.k ? b.t.tp : 999));
+  return `<section class="card"><div class="pagehead"><h2 style="margin:0">My match</h2><span class="row" style="gap:6px"><button class="btn ghost" id="mEdit" data-d="${esc(d)}" style="padding:6px 12px">Change</button><button class="btn ghost danger" id="mEnd" data-d="${esc(d)}" style="padding:6px 12px">End</button></span></div>
+    <p class="small muted">Net scores after the strokes you set. Lowest wins each part; highlighted = ahead.</p>
+    <table class="mt"><thead><tr><th>Player</th><th>Front</th><th>Back</th><th>Overall</th></tr></thead><tbody>
+    ${order.map(x => `<tr><td>${esc(x.name)}${x.n ? `<div class="small muted">${x.n} str</div>` : ''}</td>${cell(x,'f',LF)}${cell(x,'b',LB)}${cell(x,'t',LT)}</tr>`).join('')}</tbody></table>
+    ${M.skins ? `<h3 style="margin:14px 0 4px;font-size:15px">Skins</h3><div class="list">${[...data].sort((a,b) => skN[b.id] - skN[a.id]).map(x => `<div class="li"><div class="name">${esc(x.name)}</div><b>${skN[x.id]}</b></div>`).join('')}</div>
+      ${skW.length ? `<p class="small">${skW.map(w => `Hole ${w.h}: ${esc(data.find(x => x.id === w.id).name)}`).join(' · ')}</p>` : '<p class="small muted">No skins yet.</p>'}` : ''}
+    <p class="small muted">Private to you, on this phone.</p></section>`;
+}
+
+/* ---- actions ---- */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const me = S.prof?.pid, by = shortName(S.me) || '', at = now();
+  if (b.dataset.stab){ S.edit.sTab = b.dataset.stab; render(); return; }
+  if (b.dataset.slb){ S.edit.sLb = b.dataset.slb; render(); return; }
+  if (b.dataset.lbm){ S.edit.lbMode = b.dataset.lbm; render(); return; }
+  if (b.dataset.sinc){ const D = S.edit.sDraft; if (!D) return; D.v[b.dataset.sinc] = Math.max(1, Math.min(15, D.v[b.dataset.sinc] + +b.dataset.by)); render(); return; }
+  if (b.dataset.sleave){ const sid = b.dataset.sid, id = b.dataset.sleave; if (!await ask(id === me ? 'Leave this side round? Your scores in it are removed.' : `Remove ${sideName(id, sid)} and their scores?`)) return;
+    try{ await deleteDoc(doc(fs, `side/${sid}/players/${id}`)); }catch(err){ alert(noWrite); } return; }
+  switch (b.id){
+    case 'sideNew': S.edit.sideNew = true; render(); return;
+    case 'sideCancel': S.edit.sideNew = false; render(); return;
+    case 'sJoin': { const sid = b.dataset.sid, r = S.side[sid], c = sideCourse(r), t = c ? myTee(c, S.members[me] || {}) : null;
+      try{ await setDoc(doc(fs, `side/${sid}/players/${me}`), { pid:me, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at }); S.edit.sTab = 'players'; }catch(err){ alert(noWrite); } return; }
+    case 'sGuestOpen': S.edit.sGuest = true; render(); return;
+    case 'sGuestClose': S.edit.sGuest = false; render(); return;
+    case 'sDel': { const sid = b.dataset.sid; if (!await ask('Delete this side round and all its scores?')) return;
+      try{ const q = await getDocs(collection(fs, `side/${sid}/players`)), bt = writeBatch(fs); const ids = new Set([...q.docs.map(d => d.id), ...Object.keys(S.sideP[sid] || {})]);
+        ids.forEach(id => bt.delete(doc(fs, `side/${sid}/players/${id}`))); bt.delete(doc(fs, `side/${sid}`)); await bt.commit(); location.hash = '#side'; }catch(err){ alert(noWrite); } return; }
+    case 'sSave': { const sid = b.dataset.sid, D = S.edit.sDraft; if (!D) return; say('sMsg', 'Saving…');
+      try{ const bt = writeBatch(fs); Object.entries(D.v).forEach(([id, v]) => bt.set(doc(fs, `side/${sid}/players/${id}`), { holes:{ [D.h]:v }, by, at }, { merge:true }));
+        await bt.commit(); const h = D.h, L = sideRows(sid), par3 = L[0]?.H[h-1]?.par === 3; if (!par3 && h < 18) S.edit.sHole = h + 1; S.edit.sDraft = null; render(); say('sMsg', `Hole ${h} saved.`); }catch(err){ say('sMsg', noWrite); } return; }
+    case 'sCtpSet': { const sid = b.dataset.sid, h = b.dataset.h, id = $('#sCtpWho').value;
+      try{ await setDoc(doc(fs, `side/${sid}`), { ctpW:{ [h]:id } }, { merge:true }); if (+h < 18){ S.edit.sHole = +h + 1; S.edit.sDraft = null; } render(); }catch(err){ alert(noWrite); } return; }
+    case 'sNext': S.edit.sHole = +b.dataset.h + 1; S.edit.sDraft = null; render(); return;
+    case 'mGo': { const sel = S.edit.mSel; setMatch(b.dataset.d, { ids:[...sel.ids], stk:sel.stk, skins:sel.skins }); S.edit.mEdit = null; S.edit.mSel = null; render(); return; }
+    case 'mEdit': S.edit.mEdit = b.dataset.d; S.edit.mSel = null; render(); return;
+    case 'mCancel': S.edit.mEdit = null; S.edit.mSel = null; render(); return;
+    case 'mEnd': if (!await ask('End this match? Your match view clears. Scores are not affected.')) return; setMatch(b.dataset.d, null); S.edit.mEdit = null; S.edit.mSel = null; render(); return;
+  }
+});
+document.addEventListener('change', async e => {
+  const t = e.target, by = shortName(S.me) || '', at = now();
+  if (t.id === 'sHoleSel'){ S.edit.sHole = +t.value; S.edit.sDraft = null; render(); return; }
+  if (t.dataset.mpk){ const s = S.edit.mSel; t.checked ? s.ids.add(t.dataset.mpk) : s.ids.delete(t.dataset.mpk); render(); return; }
+  if (t.dataset.mstk){ S.edit.mSel.stk[t.dataset.mstk] = Math.max(0, Math.min(18, +t.value || 0)); return; }
+  if (t.id === 'mSk'){ S.edit.mSel.skins = t.checked; return; }
+  if (t.dataset.spick){ const sid = t.dataset.sid, L = sideRows(sid), cur = S.edit.sPick?.[sid] || (L.length <= 4 ? L.map(x => x.id) : L.filter(x => x.id === S.prof?.pid || x.host === S.prof?.pid).map(x => x.id));
+    const next = t.checked ? [...new Set([...cur, t.dataset.spick])] : cur.filter(x => x !== t.dataset.spick); S.edit.sPick = { ...(S.edit.sPick||{}), [sid]:next }; S.edit.sDraft = null; S.edit.sPickOpen = true; render(); return; }
+  try{
+    if (t.classList.contains('sTee')) await setDoc(doc(fs, `side/${t.dataset.sid}/players/${t.dataset.id}`), { tee:t.value, by, at }, { merge:true });
+    if (t.classList.contains('sStk')) await setDoc(doc(fs, `side/${t.dataset.sid}/players/${t.dataset.id}`), { strokes:Math.max(0, Math.min(18, +t.value || 0)), by, at }, { merge:true });
+    if (t.classList.contains('sGame')){ const sid = t.dataset.sid, me = S.prof?.pid, g = { ...(S.sideP[sid]?.[me]?.games || {}), [t.dataset.g]:t.checked };
+      await setDoc(doc(fs, `side/${sid}/players/${me}`), { games:g, by, at }, { merge:true }); }
+  }catch(err){ alert(noWrite); }
+});
+document.addEventListener('submit', async e => {
+  const f = e.target, by = shortName(S.me) || '', at = now();
+  if (f.id === 'sideForm'){ e.preventDefault(); const d = Object.fromEntries(new FormData(f)), c = S.courses[d.course], me = S.prof?.pid;
+    const id = d.date + '-' + Math.random().toString(36).slice(2, 7), t = myTee(c, S.members[me] || {});
+    try{ const bt = writeBatch(fs);
+      bt.set(doc(fs, `side/${id}`), { date:d.date, time:d.time || '', courseKey:c.key, courseName:c.name, skins:+d.skins || 0, ctp:+d.ctp || 0, net:d.net === '1', byPid:me, by, at });
+      bt.set(doc(fs, `side/${id}/players/${me}`), { pid:me, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at });
+      await bt.commit(); S.edit.sideNew = false; location.hash = '#sround/' + id; }catch(err){ say('sideMsg', noWrite); } }
+  if (f.id === 'sGuestForm'){ e.preventDefault(); const d = Object.fromEntries(new FormData(f)), sid = f.dataset.sid, r = S.side[sid], c = sideCourse(r), me = S.prof?.pid;
+    const idx = d.index === '' ? null : +String(d.index).replace('+','-'), t = c ? myTee(c, { gender:d.gender, index:idx }) : null, id = 'g-' + Math.random().toString(36).slice(2, 8);
+    try{ await setDoc(doc(fs, `side/${sid}/players/${id}`), { pid:id, guest:true, host:me, first:d.first.trim(), last:(d.last||'').trim(), gender:d.gender, index:isNaN(idx) ? null : idx, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at }); S.edit.sGuest = false; render(); }catch(err){ alert(noWrite); } }
+});
+
 /* ---------- router + render ---------- */
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
+const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
-window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;
 function render(){
   if (!S.user || rendering) return;
