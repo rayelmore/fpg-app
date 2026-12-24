@@ -1496,7 +1496,12 @@ function sidePlayersHTML(sid, r, P, can, me, c){
       ${r.net && can ? `<label class="small" style="display:flex;align-items:center;gap:4px">Strokes<input class="sStk" data-sid="${esc(sid)}" data-id="${esc(x.id)}" type="number" min="0" max="18" value="${x.strokes}" style="width:56px"></label>` : ''}
       ${mayEdit(x) ? `<button class="linkbtn danger" data-sleave="${esc(x.id)}" data-sid="${esc(sid)}">${x.id === me ? 'Leave' : 'Remove'}</button>` : ''}</div></div>`).join('')}</div>` : '<p class="small muted">Nobody yet.</p>'}
     ${r.net ? `<p class="small muted">Net round: strokes start from each player’s handicap for their tee (max 18, one per hole on the hardest holes).${can ? ' As organizer you can change anyone’s strokes, including 0.' : ' The organizer can change them.'}</p>` : ''}
-    <div class="row" style="margin-top:10px">${!inIt ? `<button class="btn" id="sJoin" data-sid="${esc(sid)}">Join this round</button>` : ''}${inIt || can ? `<button class="btn ghost" id="sGuestOpen">Add a guest</button>` : ''}</div>
+    <div class="row" style="margin-top:10px">${!inIt ? `<button class="btn" id="sJoin" data-sid="${esc(sid)}">Join this round</button>` : ''}${inIt || can ? `<button class="btn ghost" id="sMemOpen">Add members</button><button class="btn ghost" id="sGuestOpen">Add a guest</button>` : ''}</div>
+    ${S.edit.sMem ? (() => { const avail = sortedMembers().filter(m => m.active !== false && !P[m.pid]);
+      return avail.length ? `<form id="sMemForm" class="form" data-sid="${esc(sid)}" style="margin-top:10px"><b>Add members</b> <span class="small muted">· each goes in skins and CTP from their usual tee; change it after</span>
+        <div class="memchk">${avail.map(m => `<label class="chk"><input type="checkbox" name="pid" value="${esc(m.pid)}"> <span>${esc(shortName(m))}${m.nick ? ` <span class="muted small">${esc(m.nick)}</span>` : ''}</span></label>`).join('')}</div>
+        <div class="row"><button class="btn" type="submit">Add selected</button><button class="btn ghost" type="button" id="sMemClose">Cancel</button><span class="small" id="sMemMsg" role="status"></span></div></form>`
+      : '<p class="small muted">Every active member is already in this round.</p>'; })() : ''}
     ${S.edit.sGuest ? `<form id="sGuestForm" class="form" data-sid="${esc(sid)}" style="margin-top:10px"><div class="row"><label style="flex:1">First<input name="first" required></label><label style="flex:1">Last<input name="last"></label></div>
       <div class="row"><label style="flex:1">Handicap index<input name="index" inputmode="decimal" placeholder="e.g. 18.2"></label><label style="flex:1">Gender<select name="gender"><option value="M">M</option><option value="F">F</option></select></label></div>
       <div class="row"><button class="btn" type="submit">Add guest</button><button class="btn ghost" type="button" id="sGuestClose">Cancel</button></div></form>` : ''}
@@ -1599,7 +1604,9 @@ document.addEventListener('click', async e => {
     case 'sideCancel': S.edit.sideNew = false; render(); return;
     case 'sJoin': { const sid = b.dataset.sid, r = S.side[sid], c = sideCourse(r), t = c ? myTee(c, S.members[me] || {}) : null;
       try{ await setDoc(doc(fs, `side/${sid}/players/${me}`), { pid:me, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at }); S.edit.sTab = 'players'; }catch(err){ alert(noWrite); } return; }
-    case 'sGuestOpen': S.edit.sGuest = true; render(); return;
+    case 'sGuestOpen': S.edit.sGuest = true; S.edit.sMem = false; render(); return;
+    case 'sMemOpen': S.edit.sMem = true; S.edit.sGuest = false; render(); return;
+    case 'sMemClose': S.edit.sMem = false; render(); return;
     case 'sGuestClose': S.edit.sGuest = false; render(); return;
     case 'sDel': { const sid = b.dataset.sid; if (!await ask('Delete this side round and all its scores?')) return;
       try{ const q = await getDocs(collection(fs, `side/${sid}/players`)), bt = writeBatch(fs); const ids = new Set([...q.docs.map(d => d.id), ...Object.keys(S.sideP[sid] || {})]);
@@ -1639,6 +1646,12 @@ document.addEventListener('submit', async e => {
       bt.set(doc(fs, `side/${id}`), { date:d.date, time:d.time || '', courseKey:c.key, courseName:c.name, skins:+d.skins || 0, ctp:+d.ctp || 0, net:d.net === '1', byPid:me, by, at });
       bt.set(doc(fs, `side/${id}/players/${me}`), { pid:me, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at });
       await bt.commit(); S.edit.sideNew = false; location.hash = '#sround/' + id; }catch(err){ say('sideMsg', noWrite); } }
+  if (f.id === 'sMemForm'){ e.preventDefault(); const sid = f.dataset.sid, c = sideCourse(S.side[sid]), pids = new FormData(f).getAll('pid');
+    if (!pids.length){ say('sMemMsg', 'Tick at least one member.'); return; }
+    try{ const bt = writeBatch(fs);
+      pids.forEach(pid => { if (S.sideP[sid]?.[pid]) return; const t = c ? myTee(c, S.members[pid] || {}) : null;
+        bt.set(doc(fs, `side/${sid}/players/${pid}`), { pid, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, addedBy:S.prof?.pid || '', by, at }); });
+      await bt.commit(); S.edit.sMem = false; render(); }catch(err){ say('sMemMsg', noWrite); } }
   if (f.id === 'sGuestForm'){ e.preventDefault(); const d = Object.fromEntries(new FormData(f)), sid = f.dataset.sid, r = S.side[sid], c = sideCourse(r), me = S.prof?.pid;
     const idx = d.index === '' ? null : +String(d.index).replace('+','-'), t = c ? myTee(c, { gender:d.gender, index:idx }) : null, id = 'g-' + Math.random().toString(36).slice(2, 8);
     try{ await setDoc(doc(fs, `side/${sid}/players/${id}`), { pid:id, guest:true, host:me, first:d.first.trim(), last:(d.last||'').trim(), gender:d.gender, index:isNaN(idx) ? null : idx, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at }); S.edit.sGuest = false; render(); }catch(err){ alert(noWrite); } }
@@ -1648,7 +1661,7 @@ document.addEventListener('submit', async e => {
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
 const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
-window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;
 function render(){
   if (!S.user || rendering) return;
