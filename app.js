@@ -72,7 +72,19 @@ const roleName = r => ({admin:'Administrator', leader:'Leader', member:'Member',
 
 /* ---------- golf math ---------- */
 // Strokes for a round: Index × Slope/113 + (Rating − Par), rounded, never more than 18 (one per hole) and never below 0
-function strokes(index, tee){
+// A tee's numbers for a man or a woman. Each tee is stored for one gender; `other` holds GHIN's rating for the other gender
+// (for example, men playing a women's tee). No rating for that gender → null, so the app never borrows the wrong one.
+function rateFor(tee, gender){
+  if (!tee) return null;
+  if (!gender || (tee.gender || 'M') === gender) return tee;
+  const o = tee.other;
+  if (o && o.gender === gender && o.rating && o.slope)
+    return { ...tee, gender, rating:o.rating, slope:o.slope, par:o.par || tee.par, pars:o.pars?.length ? o.pars : tee.pars, hcp:o.hcp?.length ? o.hcp : tee.hcp, crossRated:true };
+  return null;
+}
+const otherG = g => g === 'F' ? 'M' : 'F';
+function strokes(index, tee, gender){
+  tee = rateFor(tee, gender);
   if (index == null || index === '' || !tee) return null;
   const v = Math.round(+index * (+tee.slope / 113) + (+tee.rating - +tee.par));
   return Math.max(0, Math.min(18, v));
@@ -320,18 +332,21 @@ V.course = key => {
   const c = S.courses[key]; if (!c) return `<main>${back('#courses','Courses')}<p class="muted">Course not found.</p></main>`;
   const tees = c.tees || [];
   const sel = tees.find(t => t.key === S.edit.tee) || myTee(c, S.me) || tees[0];
-  const n = sel ? strokes(S.me?.index, sel) : null, sh = sel && n ? strokeHoles(n, sel) : [];
-  const holes = sel ? sel.pars.map((p,i) => ({ h:i+1, par:p, hcp:sel.hcp[i], st:sh.includes(i+1) })) : [];
+  const myG = S.me?.gender || 'M', rated = sel ? rateFor(sel, myG) : null, shown = rated || sel;
+  const n = sel ? strokes(S.me?.index, sel, myG) : null, sh = rated && n ? strokeHoles(n, rated) : [];
+  const holes = shown ? shown.pars.map((p,i) => ({ h:i+1, par:p, hcp:shown.hcp[i], st:sh.includes(i+1) })) : [];
+  const gw = g => g === 'F' ? 'women' : 'men';
   const nineT = (a) => `<table class="card9"><thead><tr><th>Hole</th>${a.map(x=>`<th>${x.h}</th>`).join('')}</tr></thead><tbody>
     <tr><td>Par</td>${a.map(x=>`<td>${x.par}</td>`).join('')}</tr><tr><td>Hdcp</td>${a.map(x=>`<td>${x.hcp}</td>`).join('')}</tr>
     ${S.me ? `<tr><td>You</td>${a.map(x=>`<td>${x.st?'●':''}</td>`).join('')}</tr>` : ''}</tbody></table>`;
   return `<main>${back('#courses','Courses')}<div class="pagehead"><h1>${esc(c.name)}</h1>${isLeaderRole() ? `<button class="btn ghost" id="cEdit" data-key="${esc(key)}">Edit</button>` : ''}</div>
     <div class="small muted">${c.regular ? 'FPG course' : 'Special course'}${c.ghinCourseId ? ` · GHIN course ${esc(c.ghinCourseId)}` : ''}</div>
     <div class="tablewrap"><table><thead><tr><th>Tee</th><th></th><th class="num">Yards</th><th class="num">Rating</th><th class="num">Slope</th><th class="num">Par</th></tr></thead><tbody>
-      ${tees.map(t => `<tr class="${sel && t.key===sel.key ? 'sel' : ''}"><td><button class="linkbtn teepick" data-tee="${esc(t.key)}"><span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span></button></td><td class="small muted">${t.gender==='F'?'Women':'Men'} · ${t.role}</td><td class="num">${(+t.yards).toLocaleString()}</td><td class="num">${(+t.rating).toFixed(1)}</td><td class="num">${t.slope}</td><td class="num">${t.par}</td></tr>`).join('')}
+      ${tees.map(t => `<tr class="${sel && t.key===sel.key ? 'sel' : ''}"><td><button class="linkbtn teepick" data-tee="${esc(t.key)}"><span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span></button></td><td class="small muted">${t.gender==='F'?'Women':'Men'} · ${t.role}${t.other?.rating ? `<div>${gw(t.other.gender)}: ${(+t.other.rating).toFixed(1)} / ${t.other.slope}</div>` : ''}</td><td class="num">${(+t.yards).toLocaleString()}</td><td class="num">${(+t.rating).toFixed(1)}</td><td class="num">${t.slope}</td><td class="num">${t.par}</td></tr>`).join('')}
     </tbody></table></div>
     ${sel ? `<section class="card"><h2>${esc(sel.name)} tee · ${sel.gender==='F'?'Women':'Men'}</h2>
-      ${S.me ? `<p class="small" style="margin-top:-6px">With your ${fmtIdx(S.me.index)} index you get <b>${n ?? '—'}</b> stroke${n===1?'':'s'} from this tee${n ? ' (● holes)' : ''}.</p>` : ''}
+      ${S.me && !rated ? `<p class="small down" style="margin-top:-6px">This tee has no ${gw(myG)}’s rating in the app yet, so your strokes can’t be figured from it. A leader can add GHIN’s ${gw(myG)}’s rating and slope under Edit.</p>`
+        : S.me ? `<p class="small" style="margin-top:-6px">With your ${fmtIdx(S.me.index)} index you get <b>${n ?? '—'}</b> stroke${n===1?'':'s'} from this tee${rated.crossRated ? ` (${gw(myG)}’s rating ${(+rated.rating).toFixed(1)} / ${rated.slope})` : ''}${n ? ' (● holes)' : ''}.</p>` : ''}
       <div class="tablewrap">${nineT(holes.slice(0,9))}</div><div class="tablewrap" style="margin-top:8px">${nineT(holes.slice(9))}</div></section>` : ''}
   </main>`;
 };
@@ -350,6 +365,8 @@ function courseForm(c){
         <div class="grid2"><label>Role<select name="t${i}role"><option value="default"${t.role==='default'?' selected':''}>Default</option><option value="alternate"${t.role==='alternate'?' selected':''}>Alternate</option></select></label>
           <label>Yards<input type="text" inputmode="numeric" name="t${i}yards" value="${t.yards??''}"></label></div>
         <div class="grid3"><label>Rating<input type="text" inputmode="decimal" name="t${i}rating" value="${t.rating??''}"></label><label>Slope<input type="text" inputmode="numeric" name="t${i}slope" value="${t.slope??''}"></label><label>Par<input type="text" inputmode="numeric" name="t${i}par" value="${t.par??''}"></label></div>
+        <div class="small muted">Optional: GHIN’s rating for the other gender from this tee (men on a women’s tee, or women on a men’s tee)</div>
+        <div class="grid3"><label>Other rating<input type="text" inputmode="decimal" name="t${i}orating" value="${t.other?.rating??''}"></label><label>Other slope<input type="text" inputmode="numeric" name="t${i}oslope" value="${t.other?.slope??''}"></label><label>Other par<input type="text" inputmode="numeric" name="t${i}opar" value="${t.other?.par??''}" placeholder="same"></label></div>
         <label>Hole pars, 1–18 (comma or space separated)<input type="text" name="t${i}pars" value="${(t.pars||[]).join(' ')}" placeholder="4 5 3 4 4 3 4 4 5 …"></label>
         <label>Hole difficulty, 1–18 (from the scorecard)<input type="text" name="t${i}hcp" value="${(t.hcp||[]).join(' ')}" placeholder="7 11 15 5 …"></label>
         ${tees.length > 1 ? `<button type="button" class="linkbtn danger" data-rmtee="${i}">Remove this tee</button>` : ''}</fieldset>`).join('')}
@@ -521,9 +538,9 @@ function lineup(r){
   const su = suOf(r.date), c = courseOf(r), out = [];
   const LC = (S.live && S.live[r.date]?.cards) || {}, idxOf = (id, cur) => LC[id]?.idx ?? cur;   // index is frozen on the card at the first saved hole
   Object.values(su.players).forEach(p => { const m = S.members[p.pid] || {}; const t = c ? (teesFor(c, m.gender||'M').find(x => x.key === p.tee) || myTee(c, { ...m, teePref:p.teeRole })) : null;
-    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, index:idxOf(p.pid, m.index), strokes:strokes(idxOf(p.pid, m.index), t), games:p.games||{}, paid:!!p.paid, at:p.at, host:null }); });
-  Object.values(su.guests).forEach(g => { const t = c ? teesFor(c, g.gender||'M').find(x => x.key === g.tee) || teesFor(c, g.gender||'M')[0] : null;
-    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
+    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, index:idxOf(p.pid, m.index), strokes:strokes(idxOf(p.pid, m.index), t, m.gender||'M'), games:p.games||{}, paid:!!p.paid, at:p.at, host:null }); });
+  Object.values(su.guests).forEach(g => { const gg = g.gender||'M', t0 = c ? (c.tees||[]).find(x => x.key === g.tee) || teesFor(c, gg)[0] : null, t = rateFor(t0, gg) || t0;   // a guest may play any tee, rated for the guest's own gender
+    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t0, gg), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
   return out.sort((a,b) => (a.at||'').localeCompare(b.at||''));
 }
 const avatarRow = ids => `<div class="avatars">${ids.map(id => { const m = S.members[id]; return `<div class="avwrap">${av(m)}<span>${esc(shortOf(id))}</span></div>`; }).join('')}</div>`;
@@ -545,7 +562,7 @@ function nextCard(r){
   const c = courseOf(r), me = S.prof?.pid, su = suOf(r.date), mine = su.players[me], open = isOpen(r);
   const myGuests = Object.values(su.guests).filter(g => g.host === me);
   const t = c ? ((mine && teesFor(c, S.me?.gender||'M').find(x => x.key === mine.tee)) || myTee(c, mine ? { ...S.me, teePref:mine.teeRole } : S.me)) : null;
-  const n = strokes(S.me?.index, t);
+  const n = strokes(S.me?.index, t, S.me?.gender||'M');
   const days = Math.max(0, Math.ceil((etMs(r.date, 0, 0) - Date.now()) / 864e5));
   const z = mine ? zelleDue(mine.games) + myGuests.reduce((a,g) => a + zelleDue(g.games), 0) : 0, cash = mine ? cashDue(mine.games) + myGuests.reduce((a,g) => a + cashDue(g.games), 0) : 0;
   const status = mine
@@ -614,7 +631,7 @@ function teesCard(){
     ${open ? `<p class="small muted">Your tee at each FPG course and your strokes there with a ${fmtIdx(S.me.index)} index (max 18).</p>${teesTable(reg)}<div class="small muted" style="margin-top:8px">Playing ${S.me.teePref === 'alternate' ? 'alternate' : 'default'} tees. Change it under <a href="#me">Me</a>.</div>` : ''}</section>`;
 }
 function teesTable(reg){
-  return `<div class="tablewrap"><table><thead><tr><th>Course</th><th>Your tee</th><th class="num">Strokes</th></tr></thead><tbody>${reg.map(c => { const t = myTee(c, S.me), n = t ? strokes(S.me?.index, t) : null;
+  return `<div class="tablewrap"><table><thead><tr><th>Course</th><th>Your tee</th><th class="num">Strokes</th></tr></thead><tbody>${reg.map(c => { const t = myTee(c, S.me), n = t ? strokes(S.me?.index, t, S.me?.gender||'M') : null;
     return `<tr><td class="wrap"><a href="#course/${esc(c.key)}">${esc(c.name)}</a></td><td>${t ? `<span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span><div class="small muted">${t.yards.toLocaleString()} yd</div>` : '—'}</td><td class="num">${n ?? '—'}</td></tr>`; }).join('')}</tbody></table></div>`;
 }
 
@@ -667,7 +684,7 @@ V.signup = arg => {
     ${!open ? '<div class="banner">Sign-up is closed; you’re changing this as a leader.</div>' : ''}
     <section class="card"><form class="form" id="suForm" data-date="${date}" data-pid="${esc(pid)}">
       <fieldset style="border:0;padding:0;margin:0"><legend><b>Tee box</b> <span class="small muted">· pick where you’re playing from</span></legend>
-        ${tees.length ? `<div class="teepick">${tees.map(t => { const n = strokes(m.index, t), usual = t.key === (c && myTee(c, m)?.key);
+        ${tees.length ? `<div class="teepick">${tees.map(t => { const n = strokes(m.index, t, m.gender||'M'), usual = t.key === (c && myTee(c, m)?.key);
           return `<label class="teeopt"><input type="radio" name="tee" value="${esc(t.key)}"${t.key===curTee?' checked':''} required><span class="teechip t-${esc(t.name.toLowerCase().split(' ')[0])}">${esc(t.name)}</span>
             <div><div><b>${t.yards.toLocaleString()} yd</b>${t.role === 'alternate' ? '<span class="teetag">Alternate</span>' : ''}${usual ? '<span class="teetag">Your usual</span>' : ''}</div><div class="tmeta">Rating ${(+t.rating).toFixed(1)} · Slope ${t.slope} · Par ${t.par}</div></div>
             <div class="tstk">${n ?? '—'}<small>strokes</small></div></label>`; }).join('')}</div>` : '<p class="small muted">This course’s tees aren’t set up yet.</p>'}
@@ -680,8 +697,8 @@ V.signup = arg => {
       ${S.edit.addGuest ? `<form class="form" id="gForm2" data-date="${date}" data-host="${esc(pid)}" style="margin-top:10px">
         <div class="grid2"><label>First name<input type="text" name="first" required></label><label>Last name<input type="text" name="last" required></label></div>
         <div class="grid2"><label>GHIN number<input type="text" inputmode="numeric" name="ghin"></label><label>Handicap Index<input type="text" inputmode="decimal" name="index" required></label></div>
-        <div class="grid2"><label>Plays from<select name="gender"><option value="M">Men’s tees</option><option value="F">Women’s tees</option></select></label>
-          <label>Tee<select name="tee">${c ? [...teesFor(c,'M'), ...teesFor(c,'F')].map(t => `<option value="${esc(t.key)}">${esc(t.name)} (${t.gender==='F'?'W':'M'})</option>`).join('') : ''}</select></label></div>
+        <div class="grid2"><label>Guest is<select name="gender"><option value="M">Male</option><option value="F">Female</option></select></label>
+          <label>Tee<select name="tee">${c ? [...teesFor(c,'M'), ...teesFor(c,'F')].map(t => `<option value="${esc(t.key)}">${esc(t.name)} · ${(+t.yards).toLocaleString()} yd</option>`).join('') : ''}</select></label></div>
         <div><b>Games</b>${gameBoxes(Object.fromEntries(GAMES.map(x => [x.k, !x.members])), true, 'gg_')}</div>
         <div class="row"><button class="btn" type="submit">Add guest</button><button type="button" class="linkbtn" id="gCancel">Cancel</button><span class="small" id="gMsg2" role="status"></span></div></form>`
       : `<button class="btn ghost" id="gAdd" style="margin-top:8px">Add a guest</button>`}
@@ -942,7 +959,9 @@ document.addEventListener('submit', async e => {
   if (f.id === 'gForm2'){
     const idx = num(F.index); if (idx == null || isNaN(idx)){ say('gMsg2','Enter the guest’s Handicap Index.'); return; }
     const games = Object.fromEntries(GAMES.map(x => [x.k, !x.members && !!F['gg_'+x.k]]));
-    const tee = F.tee, gender = tee.endsWith('-f') ? 'F' : F.gender;
+    const tee = F.tee, gender = F.gender === 'F' ? 'F' : 'M';   // the guest's own gender decides the rating, whichever tee they play
+    const tt = (courseOf(S.rounds[f.dataset.date])?.tees || []).find(x => x.key === tee);
+    if (tt && !rateFor(tt, gender)){ say('gMsg2', `The ${tt.name} tee has no ${gender === 'F' ? 'women' : 'men'}’s rating in the app yet. Pick another tee, or have a leader add it under Courses.`); return; }
     try{ await addDoc(collection(fs, `signups/${f.dataset.date}/guests`), { host:f.dataset.host, first:F.first.trim(), last:F.last.trim(), ghin:F.ghin.trim(), index:idx, gender, tee, games, at:now(), by:shortName(S.me)||'' });
       S.edit.addGuest = false; blurRender(); }
     catch(err){ say('gMsg2', err?.code === 'permission-denied' ? 'Sign-up is closed. Ask a leader to add your guest.' : noWrite); }
@@ -1400,8 +1419,10 @@ const sideCourse = r => S.courses[r.courseKey];
 function sideRows(sid){
   const r = S.side[sid], c = r && sideCourse(r), P = Object.values(S.sideP[sid] || {});
   return P.map(p => { const m = p.guest ? { gender:p.gender, index:p.index } : (S.members[p.id] || {});
-    const t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null) || c?.tees?.[0] || null;   // a course with only men's tees so far: everyone uses them
-    const auto = r?.net ? (strokes(m.index, t) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
+    let t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null) || c?.tees?.[0] || null;   // a course with only men's tees so far: everyone uses them
+    const noOwn = !(c?.tees||[]).some(x => (x.gender||'M') === (m.gender||'M'));
+    const auto = r?.net ? (strokes(m.index, t, m.gender||'M') ?? (noOwn ? strokes(m.index, t) : null) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
+    t = rateFor(t, m.gender||'M') || t;   // pars and hole difficulty for the player's gender
     const x = { ...p, name:sideName(p.id, sid), tee:t, strokes:n, autoStrokes:auto };
     const H = []; let gross = 0, toPar = 0, net = 0, thru = 0;
     for (let i = 0; i < 18; i++){ const par = t?.pars?.[i], g0 = p.holes?.[i+1], g = Number.isFinite(g0) ? g0 : null, s = r?.net && t?.hcp?.[i] <= n ? 1 : 0;
@@ -1685,6 +1706,12 @@ document.addEventListener('submit', async e => {
       const t = { name:(F[`t${i}name`]||'').trim(), gender:F[`t${i}gender`], role:F[`t${i}role`], yards:num(F[`t${i}yards`]), rating:num(F[`t${i}rating`]), slope:num(F[`t${i}slope`]), par:num(F[`t${i}par`]), pars:list18(F[`t${i}pars`]), hcp:list18(F[`t${i}hcp`]) };
       if (!t.name) return;
       t.key = slug(t.name)+'-'+t.gender.toLowerCase();
+      const oR = num(F[`t${i}orating`]), oS = num(F[`t${i}oslope`]), oP = num(F[`t${i}opar`]);
+      if (oR != null || oS != null){
+        if (!(oR > 50 && oR < 85) || !(oS >= 55 && oS <= 155) || (oP != null && !(oP >= 60 && oP <= 80))) bad.push(`${t.name}: check the other gender’s rating, slope and par`);
+        const old = S.edit.cTees[i]?.other;
+        t.other = { gender:otherG(t.gender), rating:oR, slope:oS, par:oP ?? t.par, ...(old?.gender === otherG(t.gender) && old.pars ? { pars:old.pars, hcp:old.hcp } : {}) };
+      }
       if (!(t.rating > 50 && t.rating < 85) || !(t.slope >= 55 && t.slope <= 155) || !(t.par >= 60 && t.par <= 80)) bad.push(`${t.name}: check rating, slope and par`);
       if (t.pars.length && (t.pars.length !== 18 || t.pars.reduce((a,b)=>a+b,0) !== t.par)) bad.push(`${t.name}: the 18 hole pars must add up to ${t.par}`);
       if (t.hcp.length && (t.hcp.length !== 18 || [...t.hcp].sort((a,b)=>a-b).join() !== Array.from({length:18},(_,j)=>j+1).join())) bad.push(`${t.name}: hole difficulty must use each number 1–18 once`);
@@ -1702,7 +1729,8 @@ document.addEventListener('submit', async e => {
 
 function grabTees(){
   const f = $('#cForm'); if (!f) return; const F = Object.fromEntries(new FormData(f));
-  S.edit.cTees = S.edit.cTees.map((t,i) => ({ ...t, name:F[`t${i}name`], gender:F[`t${i}gender`], role:F[`t${i}role`], yards:F[`t${i}yards`], rating:F[`t${i}rating`], slope:F[`t${i}slope`], par:F[`t${i}par`], pars:list18(F[`t${i}pars`]), hcp:list18(F[`t${i}hcp`]) }));
+  S.edit.cTees = S.edit.cTees.map((t,i) => ({ ...t, name:F[`t${i}name`], gender:F[`t${i}gender`], role:F[`t${i}role`], yards:F[`t${i}yards`], rating:F[`t${i}rating`], slope:F[`t${i}slope`], par:F[`t${i}par`], pars:list18(F[`t${i}pars`]), hcp:list18(F[`t${i}hcp`]),
+    other: (F[`t${i}orating`] || F[`t${i}oslope`] || F[`t${i}opar`]) ? { ...(t.other||{}), gender:otherG(F[`t${i}gender`]), rating:F[`t${i}orating`], slope:F[`t${i}oslope`], par:F[`t${i}opar`] } : null }));
 }
 const blurRender = () => { document.activeElement?.blur?.(); render(); };
 

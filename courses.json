@@ -1214,7 +1214,13 @@
      12,
      2,
      4
-    ]
+    ],
+    "other": {
+     "gender": "M",
+     "rating": 64.8,
+     "slope": 112,
+     "par": 71
+    }
    }
   ],
   "source": "GHIN, Dec 14 2026"
