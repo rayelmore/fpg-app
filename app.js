@@ -1416,17 +1416,24 @@ const sideCan = r => isLead() || (r && r.byPid === S.prof?.pid);
 const sideName = (id, sid) => { const p = S.sideP[sid]?.[id]; return p?.guest ? `${p.first} ${(p.last||'')[0]||''}. (G)` : shortOf(id); };
 const sideCourse = r => S.courses[r.courseKey];
 // Everyone in a side round, with tee, pars and the strokes they get (set per player; starts from the handicap when the round is net)
+// Holes a side round plays: all 18, front 9 or back 9 (indexes 0–17)
+const sideSpan = r => r?.nine === 'front' ? [0,1,2,3,4,5,6,7,8] : r?.nine === 'back' ? [9,10,11,12,13,14,15,16,17] : Array.from({length:18}, (_,i) => i);
+const nineLabel = r => r?.nine === 'front' ? 'Front 9' : r?.nine === 'back' ? 'Back 9' : '18 holes';
 function sideRows(sid){
   const r = S.side[sid], c = r && sideCourse(r), P = Object.values(S.sideP[sid] || {});
   return P.map(p => { const m = p.guest ? { gender:p.gender, index:p.index } : (S.members[p.id] || {});
     let t = (c?.tees||[]).find(t => t.key === p.tee) || (c ? myTee(c, m) : null) || c?.tees?.[0] || null;   // a course with only men's tees so far: everyone uses them
     const noOwn = !(c?.tees||[]).some(x => (x.gender||'M') === (m.gender||'M'));
-    const auto = r?.net ? (strokes(m.index, t, m.gender||'M') ?? (noOwn ? strokes(m.index, t) : null) ?? 0) : 0, n = p.strokes != null ? p.strokes : auto;
+    const span = sideSpan(r), nine = span.length === 9;
+    const full = r?.net ? (strokes(m.index, t, m.gender||'M') ?? (noOwn ? strokes(m.index, t) : null) ?? 0) : 0;
+    const auto = nine ? Math.round(full / 2) : full, n = p.strokes != null ? Math.min(p.strokes, span.length) : auto;   // nine holes: half the 18-hole strokes
     t = rateFor(t, m.gender||'M') || t;   // pars and hole difficulty for the player's gender
     const x = { ...p, name:sideName(p.id, sid), tee:t, strokes:n, autoStrokes:auto };
+    // strokes go on the hardest holes of the holes being played: rank each hole's difficulty within the span
+    const rank = i => 1 + span.filter(j => (t?.hcp?.[j] ?? 99) < (t?.hcp?.[i] ?? 99)).length;
     const H = []; let gross = 0, toPar = 0, net = 0, thru = 0;
-    for (let i = 0; i < 18; i++){ const par = t?.pars?.[i], g0 = p.holes?.[i+1], g = Number.isFinite(g0) ? g0 : null, s = r?.net && t?.hcp?.[i] <= n ? 1 : 0;
-      H.push({ h:i+1, par, g, s, net: g == null ? null : g - s });
+    for (let i = 0; i < 18; i++){ const inS = span.includes(i), par = t?.pars?.[i], g0 = inS ? p.holes?.[i+1] : null, g = Number.isFinite(g0) ? g0 : null, s = r?.net && inS && t?.hcp?.[i] && rank(i) <= n ? 1 : 0;
+      H.push({ h:i+1, par, g, s, net: g == null ? null : g - s, inS });
       if (g != null && par){ gross += g; toPar += g - par; net += g - s - par; thru++; } }
     return { ...x, H, gross, toPar, netPar:net, thru };
   });
@@ -1436,7 +1443,7 @@ function sideGames(sid){
   const r = S.side[sid], R = sideRows(sid), pay = {}, add = (id, k, a) => { if (!a) return; pay[id] = pay[id] || {}; pay[id][k] = (pay[id][k]||0) + a; };
   // Skins: the FPG rule — par or better (net when the round is net), a tie kills the hole, value carries, whole pot split by skins won
   const sp = R.filter(x => x.games?.skins), pot = (r?.skins || 0) * sp.length, holes = []; let carry = 0, units = 0, open = false;
-  for (let h = 1; h <= 18; h++){
+  for (const h of sideSpan(r).map(i => i + 1)){
     if (!sp.length || open || sp.some(x => x.H[h-1].g == null)){ open = true; holes.push({ h, pending:true }); continue; }
     const sc = sp.map(x => ({ id:x.id, v:x.H[h-1].net, par:x.H[h-1].par })), lo = Math.min(...sc.map(q => q.v)), w = sc.filter(q => q.v === lo);
     if (w.length === 1 && lo <= w[0].par){ const u = 1 + carry; units += u; holes.push({ h, win:w[0].id, u }); carry = 0; } else { carry++; holes.push({ h }); }
@@ -1444,7 +1451,7 @@ function sideGames(sid){
   const per = units ? pot / units : 0, wins = {}; holes.filter(x => x.win).forEach(x => wins[x.win] = (wins[x.win]||0) + x.u);
   Object.entries(wins).forEach(([id,u]) => add(id, 'Skins', per * u));
   // CTP: par 3s, par or better, pot split across the par 3s won
-  const cp = R.filter(x => x.games?.ctp), cpot = (r?.ctp || 0) * cp.length, ref = R.find(x => x.tee)?.tee, p3 = (ref?.pars||[]).map((p,i) => p === 3 ? i+1 : 0).filter(Boolean);
+  const cp = R.filter(x => x.games?.ctp), cpot = (r?.ctp || 0) * cp.length, ref = R.find(x => x.tee)?.tee, p3 = (ref?.pars||[]).map((p,i) => p === 3 && sideSpan(r).includes(i) ? i+1 : 0).filter(Boolean);
   const W = r?.ctpW || {}, won = p3.filter(h => W[h]), each = won.length ? cpot / won.length : 0; won.forEach(h => add(W[h], 'CTP', each));
   const fl = n => Math.floor(n * 100 + 1e-6) / 100; Object.values(pay).forEach(g => Object.keys(g).forEach(k => g[k] = fl(g[k])));
   return { R, skins:{ n:sp.length, pot, holes, per, wins, carry, done:!open && sp.length > 0 }, ctp:{ n:cp.length, pot:cpot, p3, W, each }, pay };
@@ -1453,7 +1460,7 @@ function sideGames(sid){
 /* ---- list + new side round ---- */
 V.side = () => {
   const t = todayET(), L = sideList(), up = L.filter(r => r.date >= t), past = L.filter(r => r.date < t).slice(0, 10);
-  const row = r => `<a class="li" href="#sround/${esc(r.id)}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div class="name">${esc(r.courseName)}<div class="small muted">${r.time ? fmtTime(r.time) + ' · ' : ''}${r.net ? 'Net' : 'Gross'} · by ${esc(shortOf(r.byPid))}</div></div><span class="chev">›</span></a>`;
+  const row = r => `<a class="li" href="#sround/${esc(r.id)}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div class="name">${esc(r.courseName)}<div class="small muted">${r.time ? fmtTime(r.time) + ' · ' : ''}${r.nine ? nineLabel(r) + ' · ' : ''}${r.net ? 'Net' : 'Gross'} · by ${esc(shortOf(r.byPid))}</div></div><span class="chev">›</span></a>`;
   const nf = S.edit.sideNew;
   return `<main>${back('#schedule','Schedule')}<div class="pagehead"><h1>Side rounds</h1>${!nf ? '<button class="btn" id="sideNew">New side round</button>' : ''}</div>
     <p class="small muted" style="margin-top:-6px">Extra rounds any member can set up: skins and closest to the pin, scored in the app. They never count toward quotas, standings or Player of the Month.</p>
@@ -1461,6 +1468,11 @@ V.side = () => {
       <label>Date<input type="date" name="date" value="${t}" required></label>
       <label>Tee time<input type="time" name="time" value="09:00"></label>
       <label>Course<select name="course" required>${sortedCourses().map(c => `<option value="${esc(c.key)}">${esc(c.name)}</option>`).join('')}</select></label>
+      <fieldset style="border:0;padding:0;margin:6px 0"><legend><b>Holes</b></legend><div class="row">
+        <label class="mtog"><input type="radio" name="nine" value="" checked><span><b>18 holes</b></span></label>
+        <label class="mtog"><input type="radio" name="nine" value="front"><span><b>Front 9</b></span></label>
+        <label class="mtog"><input type="radio" name="nine" value="back"><span><b>Back 9</b></span></label></div>
+        <span class="small muted">On nine holes, net strokes start at half each player’s 18-hole strokes, on the hardest of those nine holes.</span></fieldset>
       <div class="row"><label style="flex:1">Skins buy-in ($)<input type="number" name="skins" min="0" max="100" value="10"></label><label style="flex:1">CTP buy-in ($)<input type="number" name="ctp" min="0" max="100" value="5"></label></div>
       <fieldset style="border:0;padding:0;margin:6px 0"><legend><b>Scoring</b></legend>
         <label class="mtog"><input type="radio" name="net" value="0" checked><span><b>Gross</b><br><span class="small muted">Everyone plays straight up, no strokes.</span></span></label>
@@ -1482,7 +1494,7 @@ V.sround = sid => {
   if (tab === 'board') body = sideBoardHTML(sid, r);
   if (tab === 'games') body = sideGamesHTML(sid, r);
   return `<main>${back('#side','Side rounds')}<div class="pagehead"><h1>Side round</h1></div>
-    <div class="muted">${esc(r.courseName)} · ${fmtDay(r.date,{weekday:'long',month:'short',day:'numeric'})}${r.time ? ' · ' + fmtTime(r.time) : ''} · ${r.net ? 'Net' : 'Gross'} · skins ${money(r.skins||0)}, CTP ${money(r.ctp||0)}</div>
+    <div class="muted">${esc(r.courseName)} · ${fmtDay(r.date,{weekday:'long',month:'short',day:'numeric'})}${r.time ? ' · ' + fmtTime(r.time) : ''} · ${nineLabel(r)} · ${r.net ? 'Net' : 'Gross'} · skins ${money(r.skins||0)}, CTP ${money(r.ctp||0)}</div>
     <div class="tabs2">${T('players','Players')}${T('score','Score')}${T('board','Leaderboard')}${T('games','Games')}</div>${body}</main>`;
 };
 function sidePlayersHTML(sid, r, P, can, me, c){
@@ -1493,9 +1505,9 @@ function sidePlayersHTML(sid, r, P, can, me, c){
     ${L.length ? `<div class="list">${L.map(x => `<div class="sprow"><div class="name">${esc(x.name)}${x.id === r.byPid ? ' <span class="small muted">organizer</span>' : ''}
         <div class="small muted">${x.games?.skins ? 'Skins' : ''}${x.games?.skins && x.games?.ctp ? ' + ' : ''}${x.games?.ctp ? 'CTP' : ''}${!x.games?.skins && !x.games?.ctp ? 'No games' : ''}${r.net ? ` · ${x.strokes} stroke${x.strokes === 1 ? '' : 's'}${x.strokes !== x.autoStrokes ? ` (handicap ${x.autoStrokes})` : ''}` : ''}</div></div>
       <div class="spctl">${mayEdit(x) ? `<select class="sTee" data-sid="${esc(sid)}" data-id="${esc(x.id)}" aria-label="${esc(x.name)} tee">${teeOpts(x)}</select>` : `<span class="small">${esc(x.tee?.name || '')}</span>`}
-      ${r.net && can ? `<label class="small" style="display:flex;align-items:center;gap:4px">Strokes<input class="sStk" data-sid="${esc(sid)}" data-id="${esc(x.id)}" type="number" min="0" max="18" value="${x.strokes}" style="width:56px"></label>` : ''}
+      ${r.net && can ? `<label class="small" style="display:flex;align-items:center;gap:4px">Strokes<input class="sStk" data-sid="${esc(sid)}" data-id="${esc(x.id)}" type="number" min="0" max="${sideSpan(r).length}" value="${x.strokes}" style="width:56px"></label>` : ''}
       ${mayEdit(x) ? `<button class="linkbtn danger" data-sleave="${esc(x.id)}" data-sid="${esc(sid)}">${x.id === me ? 'Leave' : 'Remove'}</button>` : ''}</div></div>`).join('')}</div>` : '<p class="small muted">Nobody yet.</p>'}
-    ${r.net ? `<p class="small muted">Net round: strokes start from each player’s handicap for their tee (max 18, one per hole on the hardest holes).${can ? ' As organizer you can change anyone’s strokes, including 0.' : ' The organizer can change them.'}</p>` : ''}
+    ${r.net ? `<p class="small muted">Net round: strokes start from each player’s handicap for their tee (${r.nine ? 'half the 18-hole strokes, max 9' : 'max 18'}, one per hole on the hardest holes).${can ? ' As organizer you can change anyone’s strokes, including 0.' : ' The organizer can change them.'}</p>` : ''}
     <div class="row" style="margin-top:10px">${!inIt ? `<button class="btn" id="sJoin" data-sid="${esc(sid)}">Join this round</button>` : ''}${inIt || can ? `<button class="btn ghost" id="sMemOpen">Add members</button><button class="btn ghost" id="sGuestOpen">Add a guest</button>` : ''}</div>
     ${S.edit.sMem ? (() => { const avail = sortedMembers().filter(m => m.active !== false && !P[m.pid]);
       return avail.length ? `<form id="sMemForm" class="form" data-sid="${esc(sid)}" style="margin-top:10px"><b>Add members</b> <span class="small muted">· each goes in skins and CTP from their usual tee; change it after</span>
@@ -1513,13 +1525,14 @@ function sideScoreHTML(sid, r){
   const L = sideRows(sid); if (!L.length) return '<p class="muted">Add players first.</p>';
   const me = S.prof?.pid, pick = S.edit.sPick?.[sid] || (L.length <= 4 ? L.map(x => x.id) : L.filter(x => x.id === me || x.host === me).map(x => x.id));
   const mine = L.filter(x => pick.includes(x.id));
-  const hole = S.edit.sHole || Math.min(18, Math.min(...mine.map(x => x.thru), 18) + 1 || 1), par = mine[0]?.H[hole-1]?.par;
+  const span = sideSpan(r).map(i => i + 1), firstOpen = span.find(h => mine.some(x => x.H[h-1].g == null));
+  const hole = (S.edit.sHole && span.includes(S.edit.sHole) ? S.edit.sHole : null) || firstOpen || span[span.length-1], par = mine[0]?.H[hole-1]?.par;
   const D = S.edit.sDraft && S.edit.sDraft.sid === sid && S.edit.sDraft.h === hole ? S.edit.sDraft : (S.edit.sDraft = { sid, h:hole, v:Object.fromEntries(mine.map(x => [x.id, x.H[hole-1].g ?? x.H[hole-1].par])) });
   mine.forEach(x => { if (!Number.isFinite(D.v[x.id])) D.v[x.id] = Number.isFinite(x.H[hole-1].g) ? x.H[hole-1].g : (x.H[hole-1].par || 4); });
   const W = r.ctpW?.[hole];
   return `<details class="card" style="padding:10px 14px"${S.edit.sPickOpen ? ' open' : ''}><summary class="small"><b>Scoring for:</b> ${mine.map(x => esc(x.name)).join(', ') || 'nobody'} <span class="muted">(change)</span></summary>
       <div class="pick2" style="margin-top:8px">${L.map(x => `<label class="${pick.includes(x.id) ? 'on' : ''}"><input type="checkbox" data-spick="${esc(x.id)}" data-sid="${esc(sid)}"${pick.includes(x.id) ? ' checked' : ''}><span>${esc(x.name)}</span></label>`).join('')}</div></details>
-    <div class="row" style="justify-content:center"><label for="sHoleSel"><b>Hole</b></label><select id="sHoleSel">${Array.from({length:18},(_,i) => `<option value="${i+1}"${i+1 === hole ? ' selected' : ''}>${i+1} · par ${mine[0]?.H[i].par ?? ''}${mine.length && mine.every(x => x.H[i].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
+    <div class="row" style="justify-content:center"><label for="sHoleSel"><b>Hole</b></label><select id="sHoleSel">${span.map(h => h - 1).map(i => `<option value="${i+1}"${i+1 === hole ? ' selected' : ''}>${i+1} · par ${mine[0]?.H[i].par ?? ''}${mine.length && mine.every(x => x.H[i].g != null) ? ' ✓' : ''}</option>`).join('')}</select></div>
     <div class="steps">${mine.map((x,i) => { const v = D.v[x.id], dd = v - x.H[hole-1].par;
       return `<div class="st ${i%2?'':'alt'}"><div><b>${esc(x.name)}</b><div class="small muted">${x.thru ? `${x.gross} (${parStr(x.toPar)}) thru ${x.thru}` : 'No holes yet'}</div></div>
       <div class="stepper"><button data-sinc="${esc(x.id)}" data-by="-1" aria-label="${esc(x.name)} one less"${v <= 1 ? ' disabled' : ''}>−</button><output class="${dd <= -2 ? 's-eag' : dd === -1 ? 's-bir' : dd === 1 ? 's-bog' : dd >= 2 ? 's-dbl' : ''}">${v}</output><button data-sinc="${esc(x.id)}" data-by="1" aria-label="${esc(x.name)} one more"${v >= 15 ? ' disabled' : ''}>+</button></div></div>`; }).join('')}</div>
@@ -1527,14 +1540,14 @@ function sideScoreHTML(sid, r){
     <div class="row" style="justify-content:center"><button class="btn big" id="sSave" data-sid="${esc(sid)}">Save hole ${hole}</button></div><div class="small" id="sMsg" role="status" style="text-align:center"></div>
     ${par === 3 ? `<section class="card" style="border:2px solid var(--gold)"><h2>Closest to the Pin · Hole ${hole}</h2><p class="small">${W ? `Now closest: <b>${esc(sideName(W, sid))}</b>` : 'Nobody yet.'}</p>
       ${(() => { const el = mine.filter(x => x.games?.ctp && x.H[hole-1].g != null && x.H[hole-1].g <= 3); return el.length ? `<div class="row"><select id="sCtpWho">${el.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}</select><button class="btn gold" id="sCtpSet" data-sid="${esc(sid)}" data-h="${hole}">Closest</button></div>` : '<p class="small muted">Save the hole first. Par or better to win.</p>'; })()}
-      ${hole < 18 ? `<button class="btn ghost" id="sNext" data-h="${hole}">Go to hole ${hole + 1}</button>` : ''}</section>` : ''}`;
+      ${hole < span[span.length-1] ? `<button class="btn ghost" id="sNext" data-h="${hole}">Go to hole ${hole + 1}</button>` : ''}</section>` : ''}`;
 }
 function sideBoardHTML(sid, r){
   const G = sideGames(sid), R = [...G.R].filter(x => x.thru).sort((a,b) => (r.net ? a.netPar - b.netPar : a.toPar - b.toPar) || b.thru - a.thru);
   const mode = S.edit.sLb || 'all';
   return `<div class="seg" role="group" aria-label="Show"><button data-slb="all" aria-pressed="${mode !== 'match'}">Everyone</button><button data-slb="match" aria-pressed="${mode === 'match'}">My match</button></div>
     ${mode === 'match' ? matchHTML('side:' + sid, G.R) : `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Gross</th><th class="num">${r.net ? 'Net' : 'To par'}</th></tr></thead><tbody>
-    ${R.map((x,i) => `<tr data-sco="${esc(x.id)}" data-scod="side:${esc(sid)}" tabindex="0" style="cursor:pointer"><td>${i+1}</td><td>${esc(x.name)}${r.net ? `<div class="small muted">${x.strokes} str</div>` : ''}</td><td class="num">${x.thru === 18 ? 'F' : x.thru}</td><td class="num">${x.gross}</td><td class="num"><b>${parStr(r.net ? x.netPar : x.toPar)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No scores yet.</td></tr>'}</tbody></table></div>
+    ${R.map((x,i) => `<tr data-sco="${esc(x.id)}" data-scod="side:${esc(sid)}" tabindex="0" style="cursor:pointer"><td>${i+1}</td><td>${esc(x.name)}${r.net ? `<div class="small muted">${x.strokes} str</div>` : ''}</td><td class="num">${x.thru === sideSpan(r).length ? 'F' : x.thru}</td><td class="num">${x.gross}</td><td class="num"><b>${parStr(r.net ? x.netPar : x.toPar)}</b></td></tr>`).join('') || '<tr><td colspan="5" class="muted">No scores yet.</td></tr>'}</tbody></table></div>
     <p class="small muted">Tap a player for their scorecard.</p>`}`;
 }
 function sideGamesHTML(sid, r){
@@ -1643,7 +1656,7 @@ document.addEventListener('submit', async e => {
   if (f.id === 'sideForm'){ e.preventDefault(); const d = Object.fromEntries(new FormData(f)), c = S.courses[d.course], me = S.prof?.pid;
     const id = d.date + '-' + Math.random().toString(36).slice(2, 7), t = myTee(c, S.members[me] || {});
     try{ const bt = writeBatch(fs);
-      bt.set(doc(fs, `side/${id}`), { date:d.date, time:d.time || '', courseKey:c.key, courseName:c.name, skins:+d.skins || 0, ctp:+d.ctp || 0, net:d.net === '1', byPid:me, by, at });
+      bt.set(doc(fs, `side/${id}`), { date:d.date, time:d.time || '', courseKey:c.key, courseName:c.name, skins:+d.skins || 0, ctp:+d.ctp || 0, net:d.net === '1', nine:d.nine === 'front' || d.nine === 'back' ? d.nine : '', byPid:me, by, at });
       bt.set(doc(fs, `side/${id}/players/${me}`), { pid:me, tee:t?.key || '', games:{ skins:true, ctp:true }, holes:{}, by, at });
       await bt.commit(); S.edit.sideNew = false; location.hash = '#sround/' + id; }catch(err){ say('sideMsg', noWrite); } }
   if (f.id === 'sMemForm'){ e.preventDefault(); const sid = f.dataset.sid, c = sideCourse(S.side[sid]), pids = new FormData(f).getAll('pid');
