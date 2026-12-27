@@ -515,7 +515,9 @@ const fmtTime = t => { if (!t) return ''; const [h,m] = t.split(':').map(Number)
 const teeTimes = r => { const out = []; if (!r?.firstTee) return out; let [h,m] = r.firstTee.split(':').map(Number);
   for (let i = 0; i < (r.groups || 6); i++){ out.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`); m += (r.interval || 8); h += Math.floor(m/60); m %= 60; } return out; };
 const roundsSorted = () => Object.values(S.rounds).filter(r => !isPractice(r.date)).sort((a,b) => a.date.localeCompare(b.date));
-const nextRound = () => roundsSorted().find(r => !isPractice(r.date) && r.date >= todayET() && r.status !== 'final');
+// done = finalized here, or its results were imported from the old app (those have no `final` flag; a reopened round does)
+const roundDone = r => r.status === 'final' || (!!S.hist[r.date] && !S.hist[r.date].final);
+const nextRound = () => roundsSorted().find(r => !isPractice(r.date) && r.date >= todayET() && !roundDone(r));
 const isOpen = r => r && Date.now() < (r.deadlineMs || defaultDeadline(r.date));
 const courseOf = r => S.courses[r?.courseKey] || null;
 
@@ -589,7 +591,7 @@ function playingCard(r){
   return card(`Who’s playing · ${L.length}`, L.length ? avatarRow(L.map(x => x.id)) + `<div class="small muted" style="margin-top:8px">Pairings show here once a leader publishes them.</div>` : '<p class="muted" style="margin:0">No one has signed up yet.</p>');
 }
 function scheduleCard(r){
-  const up = roundsSorted().filter(x => x.date >= todayET() && x.status !== 'final' && x.date !== r?.date).slice(0, 4);
+  const up = roundsSorted().filter(x => x.date >= todayET() && !roundDone(x) && x.date !== r?.date).slice(0, 4);
   return card('Schedule', (up.length ? `<div class="list">${up.map(x => `<a class="li li2" href="#round/${x.date}"><div class="sdate"><b>${fmtDay(x.date,{day:'numeric'})}</b><span>${fmtDay(x.date,{month:'short'})}</span></div><div><div class="name">${esc(x.courseName)}</div><div class="small muted">${fmtDay(x.date,{weekday:'long'})} · ${fmtTime(x.firstTee)}</div></div></a>`).join('')}</div>` : '<p class="muted" style="margin:0">Nothing else scheduled yet.</p>')
     + `<a class="small" href="#schedule">Full schedule ›</a>`);
 }
@@ -638,7 +640,7 @@ function teesTable(reg){
 /* ---- Schedule ---- */
 V.schedule = () => {
   const all = roundsSorted().filter(r => !isPractice(r.date)), t = todayET();
-  const up = all.filter(r => r.date >= t && r.status !== 'final'), past = all.filter(r => !(r.date >= t && r.status !== 'final')).reverse();
+  const up = all.filter(r => r.date >= t && !roundDone(r)), past = all.filter(r => !(r.date >= t && !roundDone(r))).reverse();
   const row = r => `<a class="li li2" href="#round/${r.date}"><div class="sdate"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'})}</span></div><div><div class="name">${esc(r.courseName)}</div><div class="small muted">${fmtDay(r.date,{weekday:'long'})} · ${fmtTime(r.firstTee)}${r.greenFee ? ` · ${money(+r.greenFee)}` : ''}</div></div><span class="muted">›</span></a>`;
   const hist = Object.values(S.hist).sort((a,b) => b.date.localeCompare(a.date));
   const sT = sideList().filter(r => r.date >= todayET()).length;
