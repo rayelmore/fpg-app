@@ -402,6 +402,7 @@ V.admin = () => {
     ${tile('#courses','Courses','Tees and ratings')}
     ${isLeaderRole() ? tile('#roundedit/new','Add a round','Schedule a game day') : ''}
     ${isAdmin() ? tile('#import','Import data','Members and courses') : ''}
+    ${isLeaderRole() ? tile('#archive','Season archive','Back up a year, then clear it') : ''}
     ${isAdmin() ? tile('#history','Change history','Every leader save') : ''}
   </div>
   ${practiceCard()}
@@ -1673,8 +1674,145 @@ document.addEventListener('submit', async e => {
 });
 
 /* ---------- router + render ---------- */
+/* ---- Season archive: leaders save one season (Jan 1 – Dec 31) to an Excel file and a data file,
+   then clear that season from the app. Members, logins, courses, quotas, photos and Change History stay. ---- */
+S.arch = {};   // per year, this session: { xlsx:true, json:true, busy:'' }
+async function loadXLSX(){
+  if (window.XLSX && window.XLSX.utils) return window.XLSX;
+  try{ window.XLSX = await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs'); }
+  catch(e){ window.XLSX = await import('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/+esm'); }
+  return window.XLSX;
+}
+const archYear = d => String(d || '').slice(0,4);
+function archYears(){
+  const ys = new Set();
+  [...Object.keys(S.rounds), ...Object.keys(S.hist)].forEach(d => { const y = archYear(d); if (/^20\d\d$/.test(y)) ys.add(+y); });
+  Object.values(S.side || {}).forEach(r => { const y = archYear(r?.date); if (/^20\d\d$/.test(y)) ys.add(+y); });
+  if (S.potm?.year) ys.add(+S.potm.year);
+  return [...ys].sort((a,b) => b - a);
+}
+// everything in the app that belongs to season Y, as { path: data }
+async function archGather(Y, step){
+  const y = String(Y), out = {}, miss = [];
+  const put = (p, d) => { out[p] = clean(d); };
+  const grab = async (path, fn) => { try{ (await getDocs(collection(fs, path))).docs.forEach(d => fn(d)); }catch(e){ miss.push(path); } };
+  const dates = [...new Set([...Object.keys(S.rounds), ...Object.keys(S.hist)])].filter(d => archYear(d) === y).sort();
+  for (const d of dates){
+    step(`Gathering ${fmtDay(d.slice(0,10),{month:'short',day:'numeric'})}…`);
+    if (S.rounds[d]){ const { date, ...r } = S.rounds[d]; put('rounds/'+d, r); }
+    if (S.hist[d]){ const { date, ...h } = S.hist[d]; put('history/'+d, h); }
+    try{ const p = await getDoc(doc(fs, 'pairings/'+d)); if (p.exists()) put('pairings/'+d, p.data()); }catch(e){ miss.push('pairings/'+d); }
+    try{ const l = await getDoc(doc(fs, 'live/'+d)); if (l.exists()) put('live/'+d, l.data()); }catch(e){ miss.push('live/'+d); }
+    await grab(`signups/${d}/players`, x => put(`signups/${d}/players/${x.id}`, x.data()));
+    await grab(`signups/${d}/guests`, x => put(`signups/${d}/guests/${x.id}`, x.data()));
+    await grab(`live/${d}/groups`, x => put(`live/${d}/groups/${x.id}`, x.data()));
+    await grab(`live/${d}/cards`, x => put(`live/${d}/cards/${x.id}`, x.data()));
+  }
+  for (const r of Object.values(S.side || {}).filter(r => archYear(r?.date) === y)){
+    step(`Gathering side round ${fmtDay(r.date,{month:'short',day:'numeric'})}…`);
+    const { id, ...rest } = r; put('side/'+id, rest);
+    await grab(`side/${id}/players`, x => put(`side/${id}/players/${x.id}`, x.data()));
+  }
+  if (S.standings?.month && archYear(S.standings.month) === y) put('settings/standings', S.standings);
+  if (S.potm && String(S.potm.year) === y) put('settings/potm', S.potm);
+  return { out, miss, dates };
+}
+function archNameFrom(id, extra){ if (!id) return extra || ''; const m = S.members[id]; if (m) return shortName(m) + (m.nick ? ` (${m.nick})` : ''); return extra || id; }
+async function archExcel(Y, G){
+  const X = await loadXLSX(), y = String(Y), O = G.out, sheets = [];
+  const H = Object.entries(O).filter(([p]) => /^history\/[^/]+$/.test(p)).map(([p,h]) => ({ date:p.slice(8), ...h })).sort((a,b) => a.date.localeCompare(b.date));
+  const R = Object.entries(O).filter(([p]) => /^rounds\/[^/]+$/.test(p)).map(([p,r]) => ({ date:p.slice(7), ...r })).filter(r => !isPractice(r.date)).sort((a,b) => a.date.localeCompare(b.date));
+  const guestName = (d, id) => { const g = O[`signups/${d}/guests/${id}`]; return g ? `${g.first||''} ${g.last||''} (guest)`.trim() : ''; };
+  const who = (d, x) => x.guest ? `${x.name || guestName(d, x.pid) || 'Guest'}${x.name ? ' (guest)' : ''}` : archNameFrom(x.pid, x.name);
+  sheets.push(['Rounds', [['Date','Course','Status','Players scored','Notes'], ...R.map(r => [r.date, r.courseName || O['history/'+r.date]?.course || '', r.status || (O['history/'+r.date] ? 'final' : ''), (O['history/'+r.date]?.players || []).length || '', r.notes || ''])]]);
+  const sc = [['Date','Course','Player','Member or guest','Group','Tee','Index','Strokes','Quota','Points','+/- quota','Gross','Won ($)', ...Array.from({length:18}, (_,i) => 'H'+(i+1))]];
+  H.forEach(h => (h.players || []).slice().sort((a,b) => (b.diff ?? -99) - (a.diff ?? -99)).forEach(x => sc.push([h.date, h.course || '', who(h.date, x), x.guest ? 'Guest' : 'Member', x.group ?? '', x.tee || '', x.index ?? '', x.strokes ?? '', x.quota ?? '', x.pts ?? '', x.diff ?? '', x.gross ?? '', x.won || '', ...Array.from({length:18}, (_,i) => x.holes?.[i]?.g ?? '')])));
+  sheets.push(['Scores', sc]);
+  const po = [['Date','Course','Winner','Paid to','Games','Zelle ($)','Cash ($)']];
+  H.forEach(h => (h.payouts || []).forEach(p => po.push([h.date, h.course || '', p.name || archNameFrom(p.id), p.payTo && p.payTo !== p.id ? archNameFrom(p.payTo) : '', Object.entries(p.g || {}).map(([k,v]) => `${k} $${v}`).join(', '), p.zelle || '', p.cash || ''])));
+  sheets.push(['Payouts', po]);
+  const pm = [['Month','Player','Over quota']], P = O['settings/potm'];
+  (P?.winners || []).forEach(w => pm.push([new Date(w.month + '-15T12:00:00').toLocaleDateString('en-US',{month:'long', year:'numeric'}), archNameFrom(w.pid), w.over]));
+  sheets.push(['Players of the Month', pm]);
+  const st = O['settings/standings'], sr = [['Month','Player','Rounds','Over quota']];
+  if (st) [...(st.rows || [])].sort((a,b) => b.over - a.over).forEach(x => sr.push([st.month, archNameFrom(x.pid), x.rounds, x.over]));
+  sheets.push(['Last standings', sr]);
+  const sd = [['Date','Course','Player','Member or guest','Tee','Strokes', ...Array.from({length:18}, (_,i) => 'H'+(i+1))]];
+  Object.entries(O).filter(([p]) => /^side\/[^/]+$/.test(p)).sort((a,b) => String(a[1].date).localeCompare(String(b[1].date))).forEach(([p, r]) => {
+    Object.entries(O).filter(([q]) => q.startsWith(p + '/players/')).forEach(([, x]) => sd.push([r.date, r.courseName || '', x.guest ? `${x.first||''} ${x.last||''} (guest)`.trim() : archNameFrom(x.pid), x.guest ? 'Guest' : 'Member', x.tee || '', x.strokes ?? '', ...Array.from({length:18}, (_,i) => x.holes?.[i+1] ?? '')])); });
+  sheets.push(['Side rounds', sd]);
+  const qu = [['Member','Quota now','Last 3 rounds (points)','Index now']];
+  sortedMembers().forEach(m => qu.push([shortName(m) + (m.nick ? ` (${m.nick})` : ''), m.quota ?? '', (m.recent || []).join(', '), m.index ?? '']));
+  sheets.push(['Quotas carried over', qu]);
+  const sum = [[`Florida Players Group · Season ${Y} Backup`],[],['Season',`January 1 – December 31, ${Y}`],['Created', new Date().toLocaleString('en-US')],['Created by', shortName(S.me) || S.prof?.name || ''],
+    ['Rounds', R.length],['Rounds with results', H.length],['Side rounds', sd.length > 1 ? new Set(sd.slice(1).map(r => r[0]+r[1])).size : 0],
+    ['Note','Quotas carry over into the new season and stay in the app. Rounds brought over from the old app may have totals only, without hole-by-hole scores.'],
+    ...(G.miss.length ? [['Warning', `${G.miss.length} part(s) couldn’t be read, so some details may be missing. Try again on a good connection.`]] : []),
+    [],['Tabs in this file', sheets.map(s => s[0]).join(', ')],['Full data', `The matching file “FPG Season ${Y} Data.json” holds everything, so the season can be put back if ever needed.`]];
+  const wb = X.utils.book_new();
+  [['Summary', sum], ...sheets].forEach(([name, aoa]) => { const ws = X.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = name === 'Summary' ? [{wch:22},{wch:90}] : (aoa[0] || []).map((_,c) => ({ wch: Math.min(40, Math.max(5, ...aoa.slice(0,300).map(r => String(r[c] ?? '').length + 1))) }));
+    X.utils.book_append_sheet(wb, ws, name); });
+  X.writeFile(wb, `FPG Season ${Y} Backup (${todayET()}).xlsx`);
+}
+function archJSON(Y, G){
+  const body = JSON.stringify({ app:'FPG', kind:'season-archive', season:+Y, range:`${Y}-01-01 to ${Y}-12-31`, created:now(), by:shortName(S.me) || S.prof?.name || '', docs:G.out }, null, 1);
+  const url = URL.createObjectURL(new Blob([body], { type:'application/json' })), a = document.createElement('a');
+  a.href = url; a.download = `FPG Season ${Y} Data (${todayET()}).json`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+V.archive = () => {
+  if (!isLeaderRole()) return `<main><p class="muted">Leaders only.</p></main>`;
+  const cur = +todayET().slice(0,4), ys = archYears();
+  const card = Y => { const a = S.arch[Y] || {}, past = Y < cur, both = a.xlsx && a.json;
+    const nR = Object.keys(S.rounds).filter(d => archYear(d) === String(Y) && !isPractice(d)).length, nS = Object.values(S.side || {}).filter(r => archYear(r?.date) === String(Y)).length;
+    return `<section class="card"><h2>Season ${Y}</h2><div class="small muted" style="margin-top:-6px">${past ? 'Closed' : 'In progress'} · ${nR} round${nR===1?'':'s'}${nS ? ` · ${nS} side round${nS===1?'':'s'}` : ''}</div>
+      <p class="small"><b>Step 1.</b> Save both files to your phone or computer, then email them to yourself or put them in Google Drive.</p>
+      <div class="row"><button class="btn ${a.xlsx?'ghost':'gold'}" data-arx="${Y}"${a.busy?' disabled':''}>${a.xlsx?'✓ ':''}Excel backup</button><button class="btn ${a.json?'ghost':'gold'}" data-arj="${Y}"${a.busy?' disabled':''}>${a.json?'✓ ':''}Full data file</button></div>
+      <p class="small"><b>Step 2.</b> Clear ${Y} from the app: its rounds, sign-ups, pairings, scorecards, results, payouts, side rounds${S.standings?.month && archYear(S.standings.month) === String(Y) ? ', the standings' : ''}${String(S.potm?.year) === String(Y) ? ' and the Players of the Month' : ''}. Members, logins, courses, quotas and handicaps stay, so ${Y+1} starts where ${Y} left off.</p>
+      ${past ? '' : `<p class="small muted">You can clear a season only after it ends.</p>`}
+      ${past && !both ? `<p class="small muted">Download both files first.</p>` : ''}
+      <div class="row"><button class="btn ghost danger" data-arclr="${Y}"${past && both && !a.busy ? '' : ' disabled'}>Clear ${Y} from the app</button></div>
+      <div class="small" id="arMsg${Y}" role="status">${esc(a.busy || a.msg || '')}</div></section>`; };
+  return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>Season archive</h1></div>
+    <p class="small">Each season runs January 1 – December 31. Save a season to files as a backup, then clear it from the app to start the new year clean.</p>
+    ${S.potm?.year && +S.potm.year < cur ? `<div class="banner"><b>Play the Player of the Year round first.</b> It uses the ${S.potm.year} Players of the Month, which clearing ${S.potm.year} removes from the app.</div>` : ''}
+    ${ys.map(card).join('') || '<p class="muted">No seasons yet.</p>'}</main>`;
+};
+async function archClear(Y, G){
+  const paths = Object.keys(G.out).filter(p => p !== 'settings/standings' && p !== 'settings/potm');
+  // children before parents; Firestore batches hold up to 500 changes
+  paths.sort((a,b) => b.split('/').length - a.split('/').length);
+  if (G.out['settings/standings']) paths.push('settings/standings');
+  if (G.out['settings/potm']) paths.push('settings/potm');
+  for (let i = 0; i < paths.length; i += 400){ const b = writeBatch(fs); paths.slice(i, i + 400).forEach(p => b.delete(doc(fs, p))); await b.commit(); }
+  logChange(`season/${Y}`, { season:'in app' }, { season:`archived and cleared (${paths.length} records)` });
+  return paths.length;
+}
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button[data-arx], button[data-arj], button[data-arclr]'); if (!b) return;
+  const Y = +(b.dataset.arx || b.dataset.arj || b.dataset.arclr), a = S.arch[Y] = S.arch[Y] || {};
+  const step = t => { a.busy = t; say('arMsg'+Y, t); };
+  if (b.dataset.arclr){
+    if (!(Y < +todayET().slice(0,4) && a.xlsx && a.json)) return;
+    if (S.potm?.year && +S.potm.year === Y && !await ask(`Has the ${Y} Player of the Year round been played and finalized?\n\nClearing ${Y} removes its Players of the Month from the app.`)) return;
+    if (!await ask(`Clear the ${Y} season from the app?\n\nThis can’t be undone in the app. Your two backup files are the only copy. Members, courses, quotas and handicaps stay.`)) return;
+    a.msg = ''; step('Checking everything is in the backup…'); render();
+    try{ const G = await archGather(Y, step);
+      if (G.miss.length){ a.busy = ''; a.msg = 'Couldn’t read everything, so nothing was cleared. Try again on a good connection.'; render(); return; }
+      step('Clearing…'); const n = await archClear(Y, G); a.busy = ''; a.msg = `Cleared ${Y}: ${n} records removed. Keep your backup files safe.`; }
+    catch(err){ console.warn(err); a.busy = ''; a.msg = 'Clearing stopped partway (' + (err?.code || 'error') + '). Nothing is lost: your backup files have it all. Tap Clear again to finish.'; }
+    render(); return; }
+  a.msg = ''; step('Starting…'); render();
+  try{ const G = await archGather(Y, step);
+    if (b.dataset.arx){ step('Building the Excel file…'); await archExcel(Y, G); a.xlsx = true; } else { archJSON(Y, G); a.json = true; }
+    a.busy = ''; a.msg = G.miss.length ? `Saved, but ${G.miss.length} part(s) couldn’t be read. Download again on a good connection.` : 'Saved. Check your downloads.';
+    if (G.miss.length){ if (b.dataset.arx) a.xlsx = false; else a.json = false; } }
+  catch(err){ console.warn(err); a.busy = ''; a.msg = 'Couldn’t build the file. Check your connection and try again.'; }
+  render();
+});
+
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin' };
+const TAB_OF = { member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
 window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;
