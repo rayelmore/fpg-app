@@ -573,12 +573,35 @@ V.home = () => {
   if (r) watchRound(r.date);
   const hero = `<div class="hero"><div class="inner"><div class="logo"><img src="fpg-logo.jpg" alt="FPG shield"></div>
     <div class="htxt"><h1>Florida Players Group</h1><div class="tag">${MOTTO}</div><div class="welcome">Welcome back, ${esc(callName(m) || S.prof?.name || '')}!</div></div></div></div>`;
-  let h = hero + '<main>';
+  let h = hero + '<main class="homemain">';
   if (!m) h += `<div class="banner">Your login isn’t linked to a member record yet. ${isAdmin() ? 'Load the member list under Admin → Import data.' : 'Ask Ray to finish setting up the member list.'}</div>`;
   if (isGC()) h += `<div class="banner good">You’re the Game Coordinator for ${esc(S.gc.label || 'this round')}. <a href="#manage/${esc(S.gc.date || r?.date || '')}">Check in payments</a></div>`;
-  h += sideTodayCard() + nextCard(r) + playingCard(r) + scheduleCard(r) + lastCard() + standingsCard() + potmCard() + teesCard() + tryCard();
+  h += sideTodayCard() + nextCard(r) + playingCard(r) + homeDock(r);
   return h + '</main>';
 };
+// The rest of Home as small tiles, two across; tapping one opens its full card below (one at a time), so Home fits on one screen
+function homeDock(r){
+  const me = S.prof?.pid, mon = m => new Date(m + '-15T12:00:00').toLocaleDateString('en-US', { month:'long' });
+  const H = Object.values(S.hist).sort((a,b) => b.date.localeCompare(a.date))[0], mine = H?.players?.find(x => x.pid === me);
+  const topL = H ? (H.players || []).filter(x => !x.guest).sort((a,b) => b.diff - a.diff)[0] : null;
+  const st = S.standings, lead = st ? [...(st.rows || [])].filter(x => x.rounds >= 3).sort((a,b) => b.over - a.over)[0] : null;
+  const P = S.potm, fin = P ? [...new Set((P.winners || []).map(w => w.pid))].length : 0;
+  const nxt = roundsSorted().filter(x => x.date >= todayET() && !roundDone(x) && x.date !== r?.date)[0];
+  const sg = v => (v > 0 ? '+' : '') + v;
+  const T = [
+    H && ['last', 'Last round', mine ? `${fmtDay(H.date,{month:'short',day:'numeric'})} · You ${sg(mine.diff)}` : topL ? `${fmtDay(H.date,{month:'short',day:'numeric'})} · ${shortOf(topL.pid)} ${sg(topL.diff)}` : fmtDay(H.date,{month:'short',day:'numeric'}), lastCard],
+    st && (st.rows || []).length && ['month', 'Player of the Month', lead ? `${mon(st.month)} · ${shortOf(lead.pid)} ${sg(lead.over)}` : mon(st.month), standingsCard],
+    P && fin && ['poy', 'Player of the Year', `${fin} finalists from ${P.year}`, potmCard],
+    ['sched', 'Schedule', nxt ? `${fmtDay(nxt.date,{month:'short',day:'numeric'})} · ${nxt.courseName}` : 'Nothing else yet', () => scheduleCard(r)],
+    S.me && ['tees', 'My tees', `Tees & strokes by course`, () => card('Your tees', `<p class="small muted" style="margin-top:-6px">Your tee at each FPG course and your strokes there with a ${fmtIdx(S.me.index)} index (max 18).</p>${teesTable(sortedCourses().filter(c => c.regular))}<div class="small muted" style="margin-top:8px">Playing ${S.me.teePref === 'alternate' ? 'alternate' : 'default'} tees. Change it under <a href="#me">Me</a>.</div>`)],
+    ['try', 'Try scoring', 'Practice on your phone', null]
+  ].filter(Boolean);
+  const open = T.find(t => t[0] === S.edit.dock);
+  return `<div class="dock">${T.map(([k, t, sub, fn]) => fn
+      ? `<button class="dtile${open?.[0] === k ? ' on' : ''}" data-dock="${k}" aria-expanded="${open?.[0] === k}"><b>${esc(t)}</b><span>${esc(sub)}</span></button>`
+      : `<a class="dtile" href="#try"><b>${esc(t)}</b><span>${esc(sub)}</span></a>`).join('')}</div>
+    ${open ? `<div class="dockopen">${open[3]()}</div>` : ''}`;
+}
 function nextCard(r){
   if (!r) return card('Next round', `<p class="muted" style="margin:0">No rounds on the schedule yet.</p>${isLeaderRole() ? '<a class="btn" href="#roundedit/new" style="margin-top:10px">Add a round</a>' : ''}`);
   const c = courseOf(r), me = S.prof?.pid, su = suOf(r.date), mine = su.players[me], open = isOpen(r);
@@ -2104,6 +2127,7 @@ V.activity = () => {
       ${rows.some(r => r.k === 'nologin') ? `<div class="row" style="margin:10px 0 4px"><a class="btn ghost" href="#binvite">Invite everyone with no login (${rows.filter(r => r.k === 'nologin').length})</a></div>` : ''}
       <div class="list">${st.busy && !st.seen ? '<div class="small muted" style="padding:12px 0">Loading…</div>' : list || '<div class="small muted" style="padding:12px 0">Nobody in this list.</div>'}</div></section></main>`;
 };
+document.addEventListener('click', e => { const t = e.target.closest('[data-dock]'); if (!t) return; S.edit.dock = S.edit.dock === t.dataset.dock ? null : t.dataset.dock; render(); if (S.edit.dock) setTimeout(() => document.querySelector('.dockopen')?.scrollIntoView({ behavior:'smooth', block:'nearest' }), 50); });
 document.addEventListener('click', e => { const b = e.target.closest('[data-actf],#actRefresh'); if (!b || !S.act) return;
   if (b.id === 'actRefresh'){ S.act.seen = null; S.act.err = ''; render(); } else { S.act.f = b.dataset.actf; render(); } });
 
