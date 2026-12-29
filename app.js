@@ -493,7 +493,7 @@ const GAMES = [
   { k:'quota',  n:'Quota',               fee:5, members:true },
   { k:'ctp',    n:'Closest to the Pin',  fee:5 },
   { k:'blind',  n:'Blind Draw',          fee:5 },
-  { k:'birdie', n:'Birdie Pot',          fee:10, cash:true }
+  { k:'birdie', n:'Birdie Pot',          fee:10 }   // paid by Zelle like the rest (was cash)
 ];
 const money = n => '$' + (Math.round(n*100)/100).toFixed(Number.isInteger(n) ? 0 : 2);
 const zelleDue = g => GAMES.filter(x => !x.cash && g?.[x.k]).reduce((a,x) => a + x.fee, 0);
@@ -709,7 +709,7 @@ V.round = date => {
     <section class="card"><div class="small">Sign-up ${open ? 'closes' : 'closed'} <b>${fmtWhen(r.deadlineMs || defaultDeadline(date))}</b> · Zelle due <b>${fmtWhen(r.payByMs || defaultPayBy(date))}</b></div>
       ${spotsLine(r)}
       <div class="row" style="margin-top:10px">${open || leadOn(date) ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : myTurn(r, S.prof?.pid) ? 'Claim my spot' : waitPos(date, S.prof?.pid) ? 'My waiting-list spot' : spotsLeft(r) <= 0 ? 'Join the waiting list' : 'Sign up'}</a>` : ''}
-      ${leadOn(date) ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
+      ${leadOn(date) ? `<a class="btn ghost" href="#manage/${date}">Pots &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
       ${pubGroups(date).length && (isRoundDay(r) || r.status === 'final' || leadOn(date)) ? `<div class="row" style="margin-top:10px">${r.status !== 'final' ? `<a class="btn" href="#score/${date}">Score</a>` : ''}<a class="btn ghost" href="#live/${date}">${r.status === 'final' ? 'Results' : 'Leaderboard'}</a>${r.status === 'final' ? `<a class="btn ghost" href="#report/${date}">Round report</a>` : ''}</div>` : ''}</section>
     ${p && p.status === 'published' ? card('Pairings', `<div class="pgroups">${p.groups.map((g,i) => `<div class="pg${g.ids.includes(S.prof?.pid)?' mine':''}"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(nameOf(id))}</div>`).join('')}</div>`).join('')}</div>`) : ''}
     ${card(`Who’s playing · ${L.length}`, L.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Tee</th><th class="num">Strokes</th></tr></thead><tbody>${L.map(x => `<tr><td class="wrap">${esc(x.name)}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td><td>${x.tee ? `<span class="teechip t-${esc(x.tee.name.toLowerCase())}">${esc(x.tee.name)}</span>` : '—'}</td><td class="num">${x.strokes ?? '—'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No one yet.</p>')}
@@ -768,6 +768,26 @@ function suTotal(){
   say('suTotal', `Zelle ${money(zelleDue(g))}${cashDue(g) ? ` + ${money(cashDue(g))} cash for the Birdie Pot` : ''}`);
 }
 
+/* ---- Leaders: what's in each pot from the sign-ups, what's been collected, and how each pot pays out ---- */
+function potsHTML(r, L){
+  const tee = L.find(x => x.tee)?.tee, p3 = (tee?.pars || []).filter(p => p === 3).length || 4;
+  const rows = GAMES.map(gm => { const ins = L.filter(x => x.games?.[gm.k]), n = ins.length, pot = gm.fee * n, got = gm.fee * ins.filter(x => x.paid).length;
+    let pays = '';
+    if (!n) pays = 'Nobody in';
+    else if (gm.k === 'skins') pays = 'Split by skins won (net, par or better, ties carry over)';
+    else if (gm.k === 'champ') pays = `Winner takes ${money(pot)}`;
+    else if (gm.k === 'quota') { const pc = pctOf(n); pays = pc.map((x, i) => `${i + 1}${['st','nd','rd','th'][Math.min(i,3)]} ${money(pot * x / 100)}`).join(' · '); }
+    else if (gm.k === 'ctp') pays = `${money(pot / p3)} per par 3 if all ${p3} are won (par or better). Unwon holes roll to the rest`;
+    else if (gm.k === 'blind') pays = `${Math.floor(n / 2)} draw${Math.floor(n / 2) === 1 ? '' : 's'} at $10${n % 2 ? ' + Blind Squirrel $5' : ''} · one win per player`;
+    else if (gm.k === 'birdie') pays = `${money(pot)} ÷ natural birdies (gross, no strokes). e.g. 5 birdies = ${money(pot / 5)} each`;
+    return { gm, n, pot, got, pays }; });
+  const tot = rows.reduce((a, x) => a + x.pot, 0), got = rows.reduce((a, x) => a + x.got, 0);
+  return `<section class="card"><h2>Pots · ${money(tot)}</h2><div class="small muted" style="margin-top:-6px">From the sign-ups. Collected counts players ticked as paid. Guests count too.</div>
+    <div class="tablewrap"><table class="compact"><thead><tr><th>Pot</th><th class="num">In</th><th class="num">Pot</th><th class="num">Paid</th></tr></thead><tbody>
+    ${rows.map(x => `<tr><td class="wrap"><b>${x.gm.n}</b> <span class="small muted">${money(x.gm.fee)}</span><div class="small muted">${x.pays}</div></td><td class="num">${x.n}</td><td class="num"><b>${money(x.pot)}</b></td><td class="num${x.n && x.got < x.pot ? ' down' : ''}">${money(x.got)}</td></tr>`).join('')}
+    <tr><td><b>Total</b></td><td></td><td class="num"><b>${money(tot)}</b></td><td class="num"><b>${money(got)}</b></td></tr></tbody></table></div>
+    <p class="small muted" style="margin-bottom:0">Final payouts are worked out from the scores on the Finalize page and all go out by Zelle.</p></section>`;
+}
 /* ---- Leaders: sign-ups & payment check-off ---- */
 V.manage = date => {
   if (!leadOn(date)) return `<main><p class="muted">Leaders only.</p></main>`;
@@ -775,9 +795,12 @@ V.manage = date => {
   watchRound(date);
   const L = lineup(r), z = L.reduce((a,x) => a + zelleDue(x.games), 0), paid = L.filter(x => x.paid).reduce((a,x) => a + zelleDue(x.games), 0);
   const notIn = sortedMembers().filter(m => m.active !== false && !suOf(date).players[m.pid]), WL = waitList(date);
-  return `<main>${rback(date)}<div class="pagehead"><h1>Sign-ups</h1></div>
-    <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players · Zelle ${money(paid)} of ${money(z)} in</div>
+  const unpaid = L.filter(x => !x.paid && zelleDue(x.games) > 0);
+  return `<main>${rback(date)}<div class="pagehead"><h1>Sign-ups & pots</h1></div>
+    <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players</div>
     ${spotsLine(r)}
+    ${potsHTML(r, L)}
+    <div class="banner${unpaid.length ? '' : ' good'}" style="margin:10px 0"><b>Zelle ${money(paid)} of ${money(z)} in.</b> ${unpaid.length ? `${money(z - paid)} still owed by ${unpaid.length} (${unpaid.map(x => esc(x.guest ? x.name.replace(/ \(guest\)$/,'') : shortOf(x.id))).join(', ')}). Tick each player when their Zelle lands.` : 'Everyone’s paid. 🙌'}</div>
     ${WL.length ? `<section class="card"><h2>Waiting list · ${WL.length}</h2>${spotsLeft(r) > 0 ? `<div class="banner good" style="margin:0 0 8px">${spotsLeft(r)} spot${spotsLeft(r) === 1 ? '' : 's'} open. The next ${Math.min(spotsLeft(r), WL.length) === 1 ? 'person sees' : Math.min(spotsLeft(r), WL.length) + ' people see'} it on Home and can claim it${isOpen(r) ? '' : ', but sign-up has closed, so move them in yourself'}.</div>` : ''}
       ${WL.map((w, i) => `<div class="li" style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0"><b>#${i + 1}</b><div>${esc(nameOf(w.pid))}<div class="small muted">${esc(gameList(w.games || {}))}</div></div><button class="btn ghost" id="wMove" data-date="${date}" data-pid="${esc(w.pid)}">Move in</button></div>`).join('')}
       <p class="small muted" style="margin-bottom:0">Moving someone in puts them in the round with the tee and games they picked. Let them know by text.</p></section>` : ''}
@@ -1184,12 +1207,12 @@ function roundGames(date){
     draws.forEach(d => { if (W[d.k]) add(W[d.k], 'Blind Draw', d.amt); });
     out.games.blind = { n, pot:5*n, draws, W, players:bp };
   }
-  // Birdie Pot (cash): natural birdies or better (gross, no strokes); pot split per birdie
+  // Birdie Pot: natural birdies or better on the GROSS score (strokes never count); pot split per birdie. Collected and paid by Zelle.
   { const bp = inG('birdie'), pot = 10 * bp.length, list = [];
     bp.forEach(p => p.H.forEach(x => { if (x.g != null && x.g <= x.par - 1) list.push({ id:p.id, h:x.h, g:x.g, par:x.par }); }));
     list.sort((a,b) => a.h - b.h);
     const each = list.length ? pot / list.length : 0, done = bp.length > 0 && bp.every(p => p.done);
-    if (done) list.forEach(b => add(b.id, 'Birdie Pot (cash)', each));
+    if (done) list.forEach(b => add(b.id, 'Birdie Pot', each));
     out.games.birdie = { n:bp.length, pot, list, each, done };
   }
   // Who gets paid: guests' winnings go to the member who brought them
@@ -1455,7 +1478,7 @@ function gamesHTML(RG, date){
       `<div class="list">${ct.p3.map(h => `<div class="li"><span class="small muted">Hole ${h}</span><div class="name">${ct.W[h] ? nm(ct.W[h].id) : '—'}</div><b>${ct.W[h] ? money(ct.each) : ''}</b></div>`).join('')}</div>`)
     + sec('Blind Draw', `${bl.n} in · pot ${money(bl.pot)} · drawn with chips`,
       `<div class="list">${bl.draws.map(d => `<div class="li"><span class="small muted">${d.label}</span><div class="name">${bl.W[d.k] ? nm(bl.W[d.k]) : '—'}</div><b>${money(d.amt)}</b></div>`).join('') || '<div class="small muted">Nobody in.</div>'}</div>`)
-    + sec('Birdie Pot (cash)', `${bd.n} in · pot ${money(bd.pot)} · natural birdies or better`,
+    + sec('Birdie Pot', `${bd.n} in · pot ${money(bd.pot)} · natural birdies or better, gross score (no strokes)`,
       `<div class="list">${bd.list.map(b => `<div class="li"><span class="small muted">Hole ${b.h}</span><div class="name">${nm(b.id)}</div><span class="small">${b.g - b.par <= -2 ? 'eagle' : 'birdie'}</span></div>`).join('') || '<div class="small muted">No natural birdies yet.</div>'}</div>
       ${bd.list.length ? `<div class="small">${bd.list.length} birdie${bd.list.length>1?'s':''} · ${money(bd.each)} each${bd.done ? '' : ' so far'}</div>` : ''}`);
 }
@@ -1497,9 +1520,9 @@ function payoutsHTML(RG){
   const T = RG.totals, nm = id => esc(nameOf(id)), toId = RG.payTo;
   const handle = id => { const p = S.priv[id]; return p?.payHandle ? `${esc(p.payMethod || 'Zelle')} ${esc(p.payHandle)}` : ''; };
   const sum = T.reduce((a,x) => a + x.zelle, 0), cash = T.reduce((a,x) => a + x.cash, 0);
-  return `<section class="card"><h2>Payouts</h2><div class="small muted" style="margin-top:-6px">Zelle ${money(sum)} · cash ${money(cash)}. Guest winnings go to the member who brought them.</div>
-    <div class="tablewrap"><table class="compact"><thead><tr><th>Player</th><th>Games</th><th class="num">Zelle</th><th class="num">Cash</th></tr></thead><tbody>
-    ${T.map(x => { const to = toId(x.id); return `<tr><td class="wrap">${nm(x.id)}${to !== x.id ? `<div class="small muted">pay ${esc(shortOf(to))}</div>` : ''}${isLead() && handle(to) ? `<div class="small muted">${handle(to)}</div>` : ''}</td><td class="wrap small">${Object.entries(x.g).map(([k,v]) => `${k.replace(' (cash)','')} ${money(v)}`).join(', ')}</td><td class="num">${x.zelle ? money(x.zelle) : ''}</td><td class="num">${x.cash ? money(x.cash) : ''}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">No winnings yet.</td></tr>'}
+  return `<section class="card"><h2>Payouts</h2><div class="small muted" style="margin-top:-6px">Zelle ${money(sum)}${cash ? ` · cash ${money(cash)}` : ''}. Guest winnings go to the member who brought them.</div>
+    <div class="tablewrap"><table class="compact"><thead><tr><th>Player</th><th>Games</th><th class="num">Zelle</th>${cash ? '<th class="num">Cash</th>' : ''}</tr></thead><tbody>
+    ${T.map(x => { const to = toId(x.id); return `<tr><td class="wrap">${nm(x.id)}${to !== x.id ? `<div class="small muted">pay ${esc(shortOf(to))}</div>` : ''}${isLead() && handle(to) ? `<div class="small muted">${handle(to)}</div>` : ''}</td><td class="wrap small">${Object.entries(x.g).map(([k,v]) => `${k.replace(' (cash)','')} ${money(v)}`).join(', ')}</td><td class="num">${x.zelle ? money(x.zelle) : ''}</td>${cash ? `<td class="num">${x.cash ? money(x.cash) : ''}</td>` : ''}</tr>`; }).join('') || '<tr><td colspan="4" class="muted">No winnings yet.</td></tr>'}
     </tbody></table></div></section>`;
 }
 /* ---- Post-round scorecard email: when a round is finalized, each member who played gets their card by email.
