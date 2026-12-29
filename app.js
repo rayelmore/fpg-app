@@ -1403,6 +1403,74 @@ function payoutsHTML(RG){
     ${T.map(x => { const to = toId(x.id); return `<tr><td class="wrap">${nm(x.id)}${to !== x.id ? `<div class="small muted">pay ${esc(shortOf(to))}</div>` : ''}${isLead() && handle(to) ? `<div class="small muted">${handle(to)}</div>` : ''}</td><td class="wrap small">${Object.entries(x.g).map(([k,v]) => `${k.replace(' (cash)','')} ${money(v)}`).join(', ')}</td><td class="num">${x.zelle ? money(x.zelle) : ''}</td><td class="num">${x.cash ? money(x.cash) : ''}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">No winnings yet.</td></tr>'}
     </tbody></table></div></section>`;
 }
+/* ---- Post-round scorecard email: when a round is finalized, each member who played gets their card by email.
+   Sent by a small Google Apps Script on Ray's Workspace account (apps-script/Scorecard-Mailer.gs), from ray.elmore@powerflightgolf.com.
+   Members with an email on record only: guests are skipped. Saturday rounds only, never practice or side rounds.
+   The script emails each round once; finalizing again doesn't send duplicates. ---- */
+const SCORECARD_MAIL_URL = '';   // paste the Apps Script web app address here (ends in /exec). Blank = scorecard emails off.
+const GAME_NAME = { skins:'Skins', champ:'Champion of the Day', quota:'Quota', ctp:'Closest to the Pin', blind:'Blind Draw', birdie:'Birdie Pot' };
+function mailCell(g, par, s){
+  if (!g) return '<td style="padding:4px 0;text-align:center;color:#9a9a9a;border:1px solid #e3e3e3">·</td>';
+  const d = g - par, st = d <= -2 ? 'background:#C9A84C;color:#1c1c1c;font-weight:800' : d === -1 ? 'background:#c62828;color:#fff;font-weight:800'
+    : d === 0 ? 'color:#1c1c1c' : d === 1 ? 'background:#dbe7f5;color:#1c1c1c' : 'background:#9fb9d8;color:#1c1c1c';
+  return `<td style="padding:4px 0;text-align:center;border:1px solid #e3e3e3;${st}">${g}${s ? `<sup style="font-size:9px;color:${d === -1 ? '#fff' : '#1A6B3A'}">${'•'.repeat(s)}</sup>` : ''}</td>`;
+}
+function mailCard(date, H, x, nextQ){
+  const m = S.members[x.pid] || {}, nm = shortName(m) || x.name || '', when = fmtDay(date, { weekday:'long', month:'long', day:'numeric', year:'numeric' }), course = H.course || '';
+  const pars = x.pars || [], holes = x.holes || [], has = holes.some(h => h && h.g);
+  const sign = v => v == null ? '—' : (v > 0 ? '+' : '') + v;
+  const tile = (l, v) => `<td style="padding:8px 4px;text-align:center;border:1px solid #e3e3e3;width:25%"><div style="font-size:11px;color:#6b6b6b;text-transform:uppercase;letter-spacing:.5px">${l}</div><div style="font-size:20px;font-weight:800;color:#1A6B3A">${v}</div></td>`;
+  const c = 'padding:4px 0;text-align:center;border:1px solid #e3e3e3';
+  const nine = a => { const hs = Array.from({ length:9 }, (_, i) => a + i); let g = 0, pp = 0, pr = 0, n = 0;
+    hs.forEach(h => { const v = holes[h-1] || {}; pr += pars[h-1] || 0; if (v.g){ g += v.g; pp += v.p || 0; n++; } });
+    return `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:13px;margin-top:8px">
+      <tr style="background:#1A6B3A;color:#fff;font-weight:700"><td style="${c};text-align:left;padding-left:6px;width:52px">Hole</td>${hs.map(h => `<td style="${c}">${h}</td>`).join('')}<td style="${c};width:40px">${a === 1 ? 'Out' : 'In'}</td></tr>
+      <tr style="color:#6b6b6b"><td style="${c};text-align:left;padding-left:6px">Par</td>${hs.map(h => `<td style="${c}">${pars[h-1] ?? ''}</td>`).join('')}<td style="${c}">${pr}</td></tr>
+      <tr><td style="${c};text-align:left;padding-left:6px;font-weight:700">Score</td>${hs.map(h => mailCell(holes[h-1]?.g, pars[h-1], holes[h-1]?.s)).join('')}<td style="${c};font-weight:800">${n ? g : '·'}</td></tr>
+      <tr style="color:#1A6B3A"><td style="${c};text-align:left;padding-left:6px">Points</td>${hs.map(h => `<td style="${c}">${holes[h-1]?.g ? (holes[h-1].p ?? '') : ''}</td>`).join('')}<td style="${c};font-weight:800">${n ? pp : ''}</td></tr></table>`; };
+  // what they won: their own games, plus anything their guests won that's paid to them
+  const won = [];
+  (H.payouts || []).filter(p => p.id === x.pid || (p.payTo === x.pid && p.id !== x.pid)).forEach(p => Object.entries(p.g || {}).filter(([, v]) => v > 0)
+    .forEach(([k, v]) => won.push([`${GAME_NAME[k] || k}${p.id !== x.pid ? ` (your guest ${String(p.name || '').replace(/ \(guest\)$/, '')})` : ''}`, v])));
+  const wonHTML = won.length ? `<div style="margin-top:16px;padding:12px 14px;background:#f6efd6;border-left:4px solid #C9A84C;border-radius:6px">
+      <div style="font-weight:800;color:#1A6B3A;margin-bottom:4px">Your winnings</div>
+      ${won.map(w => `<div style="font-size:14px;padding:2px 0">${esc(w[0])}: <b>${money(w[1])}</b></div>`).join('')}</div>` : '';
+  const strokesLine = `${x.tee ? esc(x.tee) + ' tee · ' : ''}${x.strokes ?? 0} handicap stroke${x.strokes === 1 ? '' : 's'}${x.index != null ? ` (index ${fmtIdx(x.index)})` : ''}`;
+  const html = `<div style="background:#f3f3f0;padding:16px 8px;font-family:Arial,Helvetica,sans-serif;color:#1c1c1c">
+    <div style="max-width:560px;margin:0 auto;background:#fff;border-radius:10px;overflow:hidden;border:1px solid #e3e3e3">
+    <div style="background:#1A6B3A;color:#fff;padding:16px 18px;border-bottom:4px solid #C9A84C">
+      <div style="font-size:12px;letter-spacing:1px;color:#C9A84C;font-weight:700">FLORIDA PLAYERS GROUP</div>
+      <div style="font-size:20px;font-weight:800;margin-top:2px">${esc(nm)}’s scorecard</div>
+      <div style="font-size:13px;opacity:.9;margin-top:2px">${esc(when)}${course ? ' · ' + esc(course) : ''}</div>
+      <div style="font-size:12px;opacity:.85;margin-top:2px">${strokesLine}</div></div>
+    <div style="padding:16px 18px">
+      <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse"><tr>
+        ${tile('Points', x.pts ?? '—')}${tile('Strokes', x.gross || '—')}${tile('Quota', x.quota ?? '—')}${tile('+/− Quota', sign(x.diff))}</tr></table>
+      ${has ? nine(1) + nine(10) + `<div style="margin-top:6px;font-size:12px;color:#6b6b6b">Scores are the strokes you took. A dot (•) marks a hole where you got a handicap stroke.</div>` : '<div style="margin-top:12px;font-size:13px;color:#6b6b6b">Hole-by-hole scores weren’t kept in the app for you this round, so only your totals are shown.</div>'}
+      ${wonHTML}
+      <div style="margin-top:16px;font-size:14px">${nextQ != null ? `Your quota for the next round: <b>${nextQ}</b>` : 'You need three FPG rounds to get a quota.'}</div>
+      <div style="margin-top:16px;font-size:12px;color:#6b6b6b">This is your official card for the round, finalized by FPG. If something looks wrong, reply to this email.<br><a href="https://fpg.powerflightgolf.com/" style="color:#1A6B3A">Open the FPG app</a></div>
+    </div></div></div>`;
+  const text = [`${nm}'s FPG scorecard · ${when}${course ? ' · ' + course : ''}`, strokesLine.replace(/&[^;]+;/g, ''), '',
+    `Points: ${x.pts ?? '—'}   Strokes: ${x.gross || '—'}   Quota: ${x.quota ?? '—'}   +/- Quota: ${sign(x.diff)}`,
+    ...(has ? ['', 'Hole:  ' + Array.from({ length:18 }, (_, i) => String(i + 1).padStart(3)).join(''), 'Par:   ' + pars.map(v => String(v ?? '').padStart(3)).join(''),
+      'Score: ' + Array.from({ length:18 }, (_, i) => String(holes[i]?.g || '-').padStart(3)).join(''), 'Pts:   ' + Array.from({ length:18 }, (_, i) => String(holes[i]?.g ? (holes[i].p ?? '') : '-').padStart(3)).join('')] : []),
+    ...(won.length ? ['', 'Your winnings:', ...won.map(w => `  ${w[0]}: ${money(w[1])}`)] : []),
+    '', nextQ != null ? `Your quota for the next round: ${nextQ}` : 'You need three FPG rounds to get a quota.', '', 'If something looks wrong, reply to this email.'].join('\n');
+  return { to:String(S.priv[x.pid]?.email || '').trim(), name:nm, html, text };
+}
+async function mailScorecards(date, H, nextQ){
+  if (!SCORECARD_MAIL_URL || isPractice(date) || isTry(date)) return null;
+  const mem = (H.players || []).filter(x => !x.guest && x.pid && S.members[x.pid]);
+  const cards = mem.filter(x => String(S.priv[x.pid]?.email || '').trim()).map(x => mailCard(date, H, x, nextQ[x.pid] ?? S.members[x.pid]?.quota ?? null));
+  const noEmail = mem.filter(x => !String(S.priv[x.pid]?.email || '').trim()).map(x => shortName(S.members[x.pid]));
+  if (!cards.length) return { sent:0, noEmail };
+  const idToken = await S.user.getIdToken();
+  const res = await fetch(SCORECARD_MAIL_URL, { method:'POST', headers:{ 'Content-Type':'text/plain;charset=utf-8' }, body:JSON.stringify({ idToken, date, cards }) });
+  return { ...(await res.json()), noEmail };
+}
+const mailNote = r => !r ? '' : r.already ? 'Scorecards were already emailed for this round.' : r.ok ? `Scorecards emailed to ${r.sent} player${r.sent === 1 ? '' : 's'}.${r.noEmail?.length ? ` No email on record for ${r.noEmail.join(', ')}.` : ''}${r.failed?.length ? ` Couldn’t send to ${r.failed.join(', ')}.` : ''}` : `Scorecard emails didn’t send: ${r.error || 'unknown error'}.`;
+
 async function finalizeRound(date){
   if (isPractice(date)){ await setDoc(doc(fs, 'rounds/'+date), { status:'final', finalBy:shortName(S.me)||'', finalAt:now() }, { merge:true }); return; }
   const r = S.rounds[date], RG = roundGames(date), by = shortName(S.me) || '', at = now(), month = date.slice(0,7);
@@ -1410,17 +1478,17 @@ async function finalizeRound(date){
   const b = writeBatch(fs);
   const players = RG.P.map(p => ({ pid: p.guest ? null : p.id, name: p.guest ? p.name : null, guest:p.guest, host:p.host || null, pts:p.pts, gross:p.gross, quota:p.quota, diff:p.diff, group:p.group+1, tee:p.tee?.name || null, index:p.index ?? null, strokes:p.strokes ?? 0, pars:p.H.map(x => x.par || null), holes:p.H.map(x => ({ g:x.g, p:x.p ?? null, s:x.s || 0 })), won:r2(RG.totals.find(t => t.id === p.id) ? RG.totals.find(t => t.id === p.id).zelle + RG.totals.find(t => t.id === p.id).cash : 0) }));
   // quotas: average of the last 3 rounds (keep what they were before, so finalizing twice is safe)
-  const newPrev = {};
+  const newPrev = {}, nextQ = {};
   RG.P.filter(p => !p.guest && S.members[p.id]).forEach(p => { const m = S.members[p.id], base = prev[p.id] || { recent:m.recent || [], quota:m.quota ?? null };
     newPrev[p.id] = base; const recent = [p.pts, ...(base.recent || [])].slice(0,3);
     const quota = recent.length >= 3 ? Math.round(recent.reduce((a,b) => a + b, 0) / 3) : base.quota;
-    b.set(doc(fs, 'members/'+p.id), { recent, quota, by, at }, { merge:true }); });
+    nextQ[p.id] = quota ?? null; b.set(doc(fs, 'members/'+p.id), { recent, quota, by, at }, { merge:true }); });
   const games = clean({ skins:{ pot:RG.games.skins.pot, holes:RG.games.skins.holes.filter(x => x.win).map(x => ({ h:x.h, id:x.win, u:x.u })), per:RG.games.skins.per },
     champ:{ pot:RG.games.champ.pot, winners:RG.games.champ.winners }, quota:{ pot:RG.games.quota.pot, places:RG.games.quota.places },
     ctp:{ pot:RG.games.ctp.pot, W:RG.games.ctp.W, each:RG.games.ctp.each }, blind:{ draws:RG.games.blind.draws, W:RG.games.blind.W },
     birdie:{ pot:RG.games.birdie.pot, list:RG.games.birdie.list, each:RG.games.birdie.each } });
   const payouts = RG.totals.map(t => ({ id:t.id, name:nameOf(t.id), payTo:RG.payTo(t.id), g:t.g, zelle:t.zelle, cash:t.cash }));
-  b.set(doc(fs, 'history/'+date), clean({ course:r.courseName, players, games, payouts, prev:{ ...prev, ...newPrev }, final:true, by, at }));
+  b.set(doc(fs, 'history/'+date), clean({ course:r.courseName, players, games, payouts, prev:{ ...prev, ...newPrev }, final:true, by, byUid:S.user?.uid || null, at }));
   // Player of the Month race, rebuilt from this month's results (members only)
   // the month's race = what came over from the old app (base) + rounds finalized here
   const st = S.standings?.month === month ? S.standings : null, base = st ? (st.base || st.rows || []) : [];
@@ -1445,9 +1513,13 @@ async function finalizeRound(date){
   potm.winners.sort((a,b) => a.month.localeCompare(b.month));
   if (wins.some(Boolean)) b.set(doc(fs, 'settings/potm'), clean({ ...potm, by, at }));
   b.set(doc(fs, 'rounds/'+date), { status:'final', finalBy:by, finalAt:at }, { merge:true });
-  if (S.gc?.pid) b.delete(doc(fs, 'settings/gc'));
+  const endGC = !!S.gc?.pid;
   await b.commit();
   logChange('rounds/'+date, { status:r.status || 'open' }, { status:'final' });
+  let mail = null;
+  try{ mail = await mailScorecards(date, { course:r.courseName, players, payouts }, nextQ); }catch(err){ mail = { ok:false, error:'couldn’t reach the mailer' }; }
+  if (endGC) await deleteDoc(doc(fs, 'settings/gc')).catch(() => {});
+  return mail;
 }
 
 /* ---- Round report: print or save as PDF ---- */
@@ -1504,7 +1576,7 @@ document.addEventListener('click', async e => {
     case 'ctpClr': { const m = { ...(liveOf(date).meta?.ctp || {}) }; delete m[b.dataset.h];
       try{ await setDoc(doc(fs, `live/${date}`), { ctp:m }, { mergeFields:['ctp'] }); }catch(err){ alert(noWrite); } return; }
     case 'finGo': if (!await ask('Finalize this round? Quotas and standings will update.')) return; say('finMsg','Finalizing…');
-      try{ await finalizeRound(date); location.hash = '#report/'+date; }catch(err){ say('finMsg', 'Couldn’t finalize: ' + (err?.code || err?.message || 'error')); } return;
+      try{ const mail = await finalizeRound(date); location.hash = '#report/'+date; if (mail) setTimeout(() => toast(mailNote(mail)), 400); }catch(err){ say('finMsg', 'Couldn’t finalize: ' + (err?.code || err?.message || 'error')); } return;
     case 'printRep': window.print(); return;
     case 'unfinal': if (!await ask('Reopen this round so scores can be fixed? Finalize it again when you’re done; the results, quotas and standings are then replaced, not added twice.')) return;
       try{ await setDoc(doc(fs, 'rounds/'+date), { status:'open', reopenedBy:shortName(S.me)||'', reopenedAt:now() }, { merge:true }); logChange('rounds/'+date, { status:'final' }, { status:'open' }); }catch(err){ alert(noWrite); } return;
