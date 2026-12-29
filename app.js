@@ -1965,7 +1965,7 @@ document.addEventListener('submit', async e => {
     const pv = { email:F.email.trim().toLowerCase(), phone:F.phone.trim(), payMethod:F.payMethod, payHandle:F.payHandle.trim() };
     if (/^\d{8,}$/.test(pv.payHandle.replace(/\D/g,'')) && pv.payHandle.replace(/\D/g,'').length > 11){ say('mMsg','That looks like an account number. Enter a Zelle phone or email, or a $cashtag, only.'); return; }
     say('mMsg','Saving…');
-    try{ await save('members/'+pid, mem); await save('private/'+pid, pv); S.notes.m = 'Saved.'; if (f.dataset.pid === 'new') location.hash = '#member/'+pid; else say('mMsg','Saved.'); }
+    try{ await save('members/'+pid, mem, { merge:true }); await save('private/'+pid, pv, { merge:true });   /* merge: keep quota, last 3 rounds and anything else not on this form */ S.notes.m = 'Saved.'; if (f.dataset.pid === 'new') location.hash = '#member/'+pid; else say('mMsg','Saved.'); }
     catch(err){ say('mMsg', noWrite); }
   }
   if (f.id === 'meTee'){ try{ await setDoc(doc(fs,'members/'+S.prof.pid), { teePref:F.teePref, at:now() }, { merge:true }); say('meTeeMsg','Saved.'); }catch(err){ say('meTeeMsg', noWrite); } }
