@@ -1407,7 +1407,7 @@ function payoutsHTML(RG){
    Sent by a small Google Apps Script on Ray's Workspace account (apps-script/Scorecard-Mailer.gs), from ray.elmore@powerflightgolf.com.
    Members with an email on record only: guests are skipped. Saturday rounds only, never practice or side rounds.
    The script emails each round once; finalizing again doesn't send duplicates. ---- */
-const SCORECARD_MAIL_URL = '';   // paste the Apps Script web app address here (ends in /exec). Blank = scorecard emails off.
+const SCORECARD_MAIL_URL = 'https://script.google.com/macros/s/AKfycbyIFL8JM8Ne_J4wTDzjMSi0fWej4SxVCLhymP4Xq-9KmumBFMp_pjlBWT5BuzADWprOng/exec';   // paste the Apps Script web app address here (ends in /exec). Blank = scorecard emails off.
 const GAME_NAME = { skins:'Skins', champ:'Champion of the Day', quota:'Quota', ctp:'Closest to the Pin', blind:'Blind Draw', birdie:'Birdie Pot' };
 function mailCell(g, par, s){
   if (!g) return '<td style="padding:4px 0;text-align:center;color:#9a9a9a;border:1px solid #e3e3e3">·</td>';
