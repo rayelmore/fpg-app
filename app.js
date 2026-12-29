@@ -3,7 +3,7 @@
    Sign-in, members, courses, sign-up, pairings, scoring, games, payouts
    ============================================================ */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, clearIndexedDbPersistence, terminate, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, clearIndexedDbPersistence, terminate, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch, increment } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, createUserWithEmailAndPassword, sendEmailVerification } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 
 const firebaseConfig = {
@@ -203,6 +203,7 @@ async function start(user){
   }
   S.user = user; S.prof = prof;
   hideGate();
+  SEEN = { uid:user.uid, pid:prof.pid, email:user.email || '', name:prof.name || '' }; setTimeout(markSeen, 1500);
   const sub = (q, fn) => unsubs.push(onSnapshot(q, fn, e => console.warn(e.code)));
   sub(collection(fs, 'members'), s => { S.members = {}; s.docs.forEach(d => S.members[d.id] = { pid:d.id, ...d.data() }); S.me = S.members[prof.pid] || null; render(); });
   sub(collection(fs, 'courses'), s => { S.courses = {}; s.docs.forEach(d => S.courses[d.id] = { key:d.id, ...d.data() }); render(); });
@@ -405,6 +406,7 @@ V.admin = () => {
     ${isLeaderRole() ? tile('#roundedit/new','Add a round','Schedule a game day') : ''}
     ${isAdmin() ? tile('#import','Import data','Members and courses') : ''}
     ${isLeaderRole() ? tile('#archive','Season archive','Back up a year, then clear it') : ''}
+    ${isAdmin() ? tile('#activity','App activity','Who has opened the app · only you see this') : ''}
     ${isAdmin() ? tile('#history','Change history','Every leader save') : ''}
   </div>
   ${practiceCard()}
@@ -1928,8 +1930,63 @@ document.addEventListener('click', async e => {
   render();
 });
 
+/* ---- App activity (Ray only): when each member last opened the app, and on what.
+   Each phone notes its own visit (at most every 30 minutes, never waited on); only Ray can read the list. ---- */
+let SEEN = null;
+function markSeen(){
+  if (!SEEN || document.visibilityState === 'hidden') return;
+  const k = 'fpg_seen_' + SEEN.uid; let last = 0; try{ last = +localStorage.getItem(k) || 0; }catch(e){}
+  if (Date.now() - last < 30 * 60 * 1000) return;
+  try{ localStorage.setItem(k, String(Date.now())); }catch(e){}
+  const ua = navigator.userAgent || '';
+  const device = /iPhone|iPod/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(ua) ? 'Android' : 'Computer';
+  const how = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone ? 'home screen app' : 'browser';
+  setDoc(doc(fs, 'seen/' + SEEN.uid), { uid:SEEN.uid, pid:SEEN.pid, email:SEEN.email, name:SEEN.name, at:now(), device, how, visits:increment(1) }, { merge:true }).catch(() => {});
+}
+document.addEventListener('visibilitychange', markSeen);
+function actAgo(iso){
+  const t = new Date(iso), n = new Date(), d0 = new Date(n.getFullYear(), n.getMonth(), n.getDate()), dt = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  const days = Math.round((d0 - dt) / 864e5), tm = t.toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit' });
+  return days <= 0 ? 'Today ' + tm : days === 1 ? 'Yesterday ' + tm : days < 7 ? t.toLocaleDateString('en-US', { weekday:'long' }) + ' ' + tm : t.toLocaleDateString('en-US', { month:'short', day:'numeric' }) + (t.getFullYear() !== n.getFullYear() ? ', ' + t.getFullYear() : '');
+}
+async function actLoad(){
+  const st = S.act; if (!st || st.busy) return; st.busy = true;
+  try{ const m = {}; (await getDocs(collection(fs, 'seen'))).docs.forEach(d => { const v = d.data(); if (v && v.pid && (!m[v.pid] || String(v.at) > String(m[v.pid].at))) m[v.pid] = v; }); st.seen = m; st.err = ''; }
+  catch(err){ st.err = /permission/i.test(String(err?.code || err?.message)) ? 'perm' : 'net'; if (!st.seen) st.seen = {}; }
+  st.busy = false; if (S.view === 'activity') render();
+}
+V.activity = () => {
+  if (!isAdmin()) return `<main><p class="muted">Administrator only.</p></main>`;
+  const st = S.act || (S.act = { seen:null, f:'all', busy:false, err:'' });
+  if (!st.seen && !st.busy) setTimeout(actLoad, 0);
+  const seen = st.seen || {}, wk = Date.now() - 7 * 864e5, two = Date.now() - 14 * 864e5;
+  const rows = sortedMembers().filter(m => m.active !== false).map(m => { const u = Object.values(S.users).find(x => x.pid === m.pid), v = seen[m.pid], t = v ? +new Date(v.at) : 0;
+    const k = !u ? 'nologin' : u.role === 'disabled' ? 'disabled' : !v ? 'never' : t >= wk ? 'week' : t >= two ? 'recent' : 'stale';
+    return { m, u, v, t, k }; });
+  const ORDER = { never:0, stale:1, nologin:2, recent:3, week:4, disabled:5 };
+  rows.sort((a,b) => ORDER[a.k] - ORDER[b.k] || (a.t - b.t) || shortName(a.m).localeCompare(shortName(b.m)));
+  const F = { all:['Everyone', () => true], quiet:['Not in 2+ weeks', r => r.k === 'stale'], never:['Never opened', r => r.k === 'never'], nologin:['No login', r => r.k === 'nologin'] };
+  const shown = rows.filter(F[st.f]?.[1] || F.all[1]), opened = rows.filter(r => r.v).length, week = rows.filter(r => r.k === 'week').length;
+  const PILL = { week:['good','This week'], recent:['good','Last week'], stale:['warn','2+ weeks'], never:['warn','Never opened'], nologin:['bad','No login'], disabled:['','Disabled'] };
+  const pillCss = { good:'background:#e3f2e7;color:#1A6B3A', warn:'background:#fff4d6;color:#5a4300', bad:'background:#fde4e4;color:#8b1d1d', '':'background:#eceee8;color:#6a7262' };
+  const list = shown.map(r => { const [pc, pl] = PILL[r.k];
+    const how = r.v ? [actAgo(r.v.at), r.v.device, r.v.how, r.v.visits ? `${r.v.visits} visit${r.v.visits === 1 ? '' : 's'}` : ''].filter(Boolean).map(esc).join(' · ')
+      : r.k === 'nologin' ? 'No app login yet. Create one on their member page.' : r.k === 'disabled' ? 'Login is disabled.' : `Has a login (${esc(r.u.email || '')}) but hasn’t opened the app yet.`;
+    return `<div class="li" style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)"><span style="transform:scale(.7);transform-origin:left center;width:42px">${av(r.m)}</span>
+      <div><div class="name"><b>${esc(shortName(r.m))}</b>${r.m.nick ? ` <span class="small muted">${esc(r.m.nick)}</span>` : ''}</div><div class="small muted">${how}</div></div>
+      <span class="small" style="${pillCss[pc]};padding:3px 9px;border-radius:999px;font-weight:700;white-space:nowrap">${pl}</span></div>`; }).join('');
+  return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>App activity</h1><button class="btn ghost" id="actRefresh"${st.busy ? ' disabled' : ''}>Refresh</button></div>
+    <p class="small muted">When each member last opened the app, and on what. Use it to see who still needs help getting in. Only you can see this page. Tracking started with this update, so anyone who hasn’t opened the app since then shows as “Never opened”.</p>
+    ${st.err === 'perm' ? '<div class="banner">The database isn’t letting this page read activity yet. Publish the updated rules in Firebase → Firestore Database → Rules, then tap Refresh.</div>' : st.err === 'net' ? '<div class="banner">Couldn’t load activity. Check your connection and tap Refresh.</div>' : ''}
+    <section class="card"><div class="small" style="margin-bottom:8px"><b>${opened}</b> of ${rows.length} members have opened the app · <b>${week}</b> this week</div>
+      <div class="seg" role="group" aria-label="Show">${Object.entries(F).map(([k, [l, fn]]) => `<button data-actf="${k}" aria-pressed="${st.f === k}">${l} (${rows.filter(fn).length})</button>`).join('')}</div>
+      <div class="list">${st.busy && !st.seen ? '<div class="small muted" style="padding:12px 0">Loading…</div>' : list || '<div class="small muted" style="padding:12px 0">Nobody in this list.</div>'}</div></section></main>`;
+};
+document.addEventListener('click', e => { const b = e.target.closest('[data-actf],#actRefresh'); if (!b || !S.act) return;
+  if (b.id === 'actRefresh'){ S.act.seen = null; S.act.err = ''; render(); } else { S.act.f = b.dataset.actf; render(); } });
+
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { try:'home', member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
+const TAB_OF = { try:'home', activity:'admin', member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
 window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;

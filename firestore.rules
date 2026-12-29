@@ -134,6 +134,12 @@ service cloud.firestore {
         && scorerOf(date, string(request.resource.data.group)) && inGroup(date, string(request.resource.data.group), id);
     }
 
+    // App activity: each member notes his own visits; only Ray reads
+    match /seen/{uid} {
+      allow create, update: if hasProfile() && request.auth.uid == uid;
+      allow read: if isRay();
+    }
+
     // Profile photos: small pictures (well under 200 KB). The member sets their own; leaders can set anyone's.
     match /photos/{pid} {
       allow read: if active();
