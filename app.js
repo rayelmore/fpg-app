@@ -493,7 +493,7 @@ const GAMES = [
   { k:'quota',  n:'Quota',               fee:5, members:true },
   { k:'ctp',    n:'Closest to the Pin',  fee:5 },
   { k:'blind',  n:'Blind Draw',          fee:5 },
-  { k:'birdie', n:'Birdie Pot',          fee:10 }   // paid by Zelle like the rest (was cash)
+  { k:'birdie', n:'Birdie Pot',          fee:10, cash:true }   // collected in cash at the course; leaders tick it off
 ];
 const money = n => '$' + (Math.round(n*100)/100).toFixed(Number.isInteger(n) ? 0 : 2);
 const zelleDue = g => GAMES.filter(x => !x.cash && g?.[x.k]).reduce((a,x) => a + x.fee, 0);
@@ -560,9 +560,9 @@ function lineup(r){
   const su = suOf(r.date), c = courseOf(r), out = [];
   const LC = (S.live && S.live[r.date]?.cards) || {}, idxOf = (id, cur) => LC[id]?.idx ?? cur;   // index is frozen on the card at the first saved hole
   Object.values(su.players).forEach(p => { const m = S.members[p.pid] || {}; const t = c ? (teesFor(c, m.gender||'M').find(x => x.key === p.tee) || myTee(c, { ...m, teePref:p.teeRole })) : null;
-    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, index:idxOf(p.pid, m.index), strokes:strokes(idxOf(p.pid, m.index), t, m.gender||'M'), games:p.games||{}, paid:!!p.paid, at:p.at, host:null }); });
+    out.push({ id:p.pid, guest:false, name:nameOf(p.pid), tee:t, index:idxOf(p.pid, m.index), strokes:strokes(idxOf(p.pid, m.index), t, m.gender||'M'), games:p.games||{}, paid:!!p.paid, cashPaid:!!p.cashPaid, at:p.at, host:null }); });
   Object.values(su.guests).forEach(g => { const gg = g.gender||'M', t0 = c ? (c.tees||[]).find(x => x.key === g.tee) || teesFor(c, gg)[0] : null, t = rateFor(t0, gg) || t0;   // a guest may play any tee, rated for the guest's own gender
-    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t0, gg), games:g.games||{}, paid:!!g.paid, at:g.at, host:g.host }); });
+    out.push({ id:g.id, guest:true, name:`${g.first} ${g.last}`, tee:t, index:idxOf(g.id, g.index), strokes:strokes(idxOf(g.id, g.index), t0, gg), games:g.games||{}, paid:!!g.paid, cashPaid:!!g.cashPaid, at:g.at, host:g.host }); });
   return out.sort((a,b) => (a.at||'').localeCompare(b.at||''));
 }
 const avatarRow = ids => `<div class="avatars">${ids.map(id => { const m = S.members[id]; return `<div class="avwrap">${av(m)}<span>${esc(shortOf(id))}</span></div>`; }).join('')}</div>`;
@@ -616,7 +616,7 @@ function nextCard(r){
     : !mine && full && open ? `<div class="instat"><b>This round is full.</b> Join the waiting list and you’ll see it here if a spot opens.</div>`
     : mine
     ? `<div class="instat"><b>You’re in</b> · ${t ? `<span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span> ${n ?? '—'} strokes` : ''}${myGuests.length ? ` · ${myGuests.length} guest${myGuests.length>1?'s':''}` : ''}
-       <div class="small">${z ? `Zelle ${money(z)} to floridaplayersgroup@gmail.com by ${fmtWhen(r.payByMs || defaultPayBy(r.date))}` : 'No Zelle games'}${cash ? ` · ${money(cash)} cash for the Birdie Pot` : ''}${mine.paid ? ' · <b>Paid ✓</b>' : ''}</div></div>`
+       <div class="small">${z ? `Zelle ${money(z)} to floridaplayersgroup@gmail.com by ${fmtWhen(r.payByMs || defaultPayBy(r.date))}` : 'No Zelle games'}${mine.paid ? ' · <b>Paid ✓</b>' : ''}${cash ? ` · ${money(cash)} cash for the Birdie Pot${mine.cashPaid ? ' <b>✓</b>' : ''}` : ''}</div></div>`
     : open ? `<div class="instat">Sign up by <b>${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}</b>${t ? ` · your tee: <span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span> ${n ?? '—'} strokes` : ''}</div>`
     : `<div class="instat">Sign-up closed ${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}. Ask a leader to add you.</div>`;
   return `<section class="card next"><div class="kicker">Next round${r.champIds?.length ? ' · 🏆 Championship' : ''}</div>
@@ -771,7 +771,7 @@ function suTotal(){
 /* ---- Leaders: what's in each pot from the sign-ups, what's been collected, and how each pot pays out ---- */
 function potsHTML(r, L){
   const tee = L.find(x => x.tee)?.tee, p3 = (tee?.pars || []).filter(p => p === 3).length || 4;
-  const rows = GAMES.map(gm => { const ins = L.filter(x => x.games?.[gm.k]), n = ins.length, pot = gm.fee * n, got = gm.fee * ins.filter(x => x.paid).length;
+  const rows = GAMES.map(gm => { const ins = L.filter(x => x.games?.[gm.k]), n = ins.length, pot = gm.fee * n, got = gm.fee * ins.filter(x => gm.cash ? x.cashPaid : x.paid).length;
     let pays = '';
     if (!n) pays = 'Nobody in';
     else if (gm.k === 'skins') pays = 'Split by skins won (net, par or better, ties carry over)';
@@ -779,14 +779,14 @@ function potsHTML(r, L){
     else if (gm.k === 'quota') { const pc = pctOf(n); pays = pc.map((x, i) => `${i + 1}${['st','nd','rd','th'][Math.min(i,3)]} ${money(pot * x / 100)}`).join(' · '); }
     else if (gm.k === 'ctp') pays = `${money(pot / p3)} per par 3 if all ${p3} are won (par or better). Unwon holes roll to the rest`;
     else if (gm.k === 'blind') pays = `${Math.floor(n / 2)} draw${Math.floor(n / 2) === 1 ? '' : 's'} at $10${n % 2 ? ' + Blind Squirrel $5' : ''} · one win per player`;
-    else if (gm.k === 'birdie') pays = `${money(pot)} ÷ natural birdies (gross, no strokes). e.g. 5 birdies = ${money(pot / 5)} each`;
+    else if (gm.k === 'birdie') pays = `Cash. ${money(pot)} ÷ natural birdies (gross, no strokes). e.g. 5 birdies = ${money(pot / 5)} each`;
     return { gm, n, pot, got, pays }; });
   const tot = rows.reduce((a, x) => a + x.pot, 0), got = rows.reduce((a, x) => a + x.got, 0);
-  return `<section class="card"><h2>Pots · ${money(tot)}</h2><div class="small muted" style="margin-top:-6px">From the sign-ups. Collected counts players ticked as paid. Guests count too.</div>
+  return `<section class="card"><h2>Pots · ${money(tot)}</h2><div class="small muted" style="margin-top:-6px">From the sign-ups. Paid counts Zelle ticks, and cash ticks for the Birdie Pot. Guests count too.</div>
     <div class="tablewrap"><table class="compact"><thead><tr><th>Pot</th><th class="num">In</th><th class="num">Pot</th><th class="num">Paid</th></tr></thead><tbody>
     ${rows.map(x => `<tr><td class="wrap"><b>${x.gm.n}</b> <span class="small muted">${money(x.gm.fee)}</span><div class="small muted">${x.pays}</div></td><td class="num">${x.n}</td><td class="num"><b>${money(x.pot)}</b></td><td class="num${x.n && x.got < x.pot ? ' down' : ''}">${money(x.got)}</td></tr>`).join('')}
     <tr><td><b>Total</b></td><td></td><td class="num"><b>${money(tot)}</b></td><td class="num"><b>${money(got)}</b></td></tr></tbody></table></div>
-    <p class="small muted" style="margin-bottom:0">Final payouts are worked out from the scores on the Finalize page and all go out by Zelle.</p></section>`;
+    <p class="small muted" style="margin-bottom:0">Final payouts are worked out from the scores on the Finalize page: Zelle for the Zelle games, cash for the Birdie Pot.</p></section>`;
 }
 /* ---- Leaders: sign-ups & payment check-off ---- */
 V.manage = date => {
@@ -795,19 +795,22 @@ V.manage = date => {
   watchRound(date);
   const L = lineup(r), z = L.reduce((a,x) => a + zelleDue(x.games), 0), paid = L.filter(x => x.paid).reduce((a,x) => a + zelleDue(x.games), 0);
   const notIn = sortedMembers().filter(m => m.active !== false && !suOf(date).players[m.pid]), WL = waitList(date);
-  const unpaid = L.filter(x => !x.paid && zelleDue(x.games) > 0);
+  const unpaid = L.filter(x => !x.paid && zelleDue(x.games) > 0), bIn = L.filter(x => cashDue(x.games) > 0), cOwe = bIn.filter(x => !x.cashPaid);
+  const cTot = bIn.reduce((a,x) => a + cashDue(x.games), 0), cGot = bIn.filter(x => x.cashPaid).reduce((a,x) => a + cashDue(x.games), 0), nmx = x => esc(x.guest ? x.name.replace(/ \(guest\)$/,'') : shortOf(x.id));
   return `<main>${rback(date)}<div class="pagehead"><h1>Sign-ups & pots</h1></div>
     <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players</div>
     ${spotsLine(r)}
     ${potsHTML(r, L)}
     <div class="banner${unpaid.length ? '' : ' good'}" style="margin:10px 0"><b>Zelle ${money(paid)} of ${money(z)} in.</b> ${unpaid.length ? `${money(z - paid)} still owed by ${unpaid.length} (${unpaid.map(x => esc(x.guest ? x.name.replace(/ \(guest\)$/,'') : shortOf(x.id))).join(', ')}). Tick each player when their Zelle lands.` : 'Everyone’s paid. 🙌'}</div>
+    ${bIn.length ? `<div class="banner${cOwe.length ? '' : ' good'}" style="margin:10px 0"><b>Birdie Pot cash ${money(cGot)} of ${money(cTot)} collected.</b> ${cOwe.length ? `Still to collect from ${cOwe.length} (${cOwe.map(nmx).join(', ')}). Tick Cash when you have it in hand.` : 'All cash in. 💵'}</div>` : ''}
     ${WL.length ? `<section class="card"><h2>Waiting list · ${WL.length}</h2>${spotsLeft(r) > 0 ? `<div class="banner good" style="margin:0 0 8px">${spotsLeft(r)} spot${spotsLeft(r) === 1 ? '' : 's'} open. The next ${Math.min(spotsLeft(r), WL.length) === 1 ? 'person sees' : Math.min(spotsLeft(r), WL.length) + ' people see'} it on Home and can claim it${isOpen(r) ? '' : ', but sign-up has closed, so move them in yourself'}.</div>` : ''}
       ${WL.map((w, i) => `<div class="li" style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0"><b>#${i + 1}</b><div>${esc(nameOf(w.pid))}<div class="small muted">${esc(gameList(w.games || {}))}</div></div><button class="btn ghost" id="wMove" data-date="${date}" data-pid="${esc(w.pid)}">Move in</button></div>`).join('')}
       <p class="small muted" style="margin-bottom:0">Moving someone in puts them in the round with the tee and games they picked. Let them know by text.</p></section>` : ''}
-    <div class="tablewrap"><table><thead><tr><th>Paid</th><th>Player</th><th>Games</th><th class="num">Zelle</th></tr></thead><tbody>
-    ${L.map(x => `<tr><td><input type="checkbox" class="paidbox" data-date="${date}" data-id="${esc(x.id)}" data-guest="${x.guest?1:0}"${x.paid?' checked':''} aria-label="Paid: ${esc(x.name)}"></td>
+    <div class="tablewrap"><table><thead><tr><th>Zelle</th><th>Cash</th><th>Player</th><th>Games</th><th class="num">Owes</th></tr></thead><tbody>
+    ${L.map(x => `<tr><td><input type="checkbox" class="paidbox" data-date="${date}" data-id="${esc(x.id)}" data-guest="${x.guest?1:0}"${x.paid?' checked':''} aria-label="Zelle paid: ${esc(x.name)}"></td>
+      <td>${cashDue(x.games) ? `<input type="checkbox" class="paidbox" data-cash="1" data-date="${date}" data-id="${esc(x.id)}" data-guest="${x.guest?1:0}"${x.cashPaid?' checked':''} aria-label="Birdie Pot cash paid: ${esc(x.name)}">` : '<span class="small muted">—</span>'}</td>
       <td class="wrap">${x.guest ? esc(x.name) : `<a href="#signup/${date}/${esc(x.id)}">${esc(x.name)}</a>`}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td>
-      <td class="wrap small">${esc(GAMES.filter(g => x.games[g.k]).map(g => g.k === 'champ' ? 'COD' : g.k === 'ctp' ? 'CTP' : g.n.split(' ')[0]).join(', '))}</td><td class="num">${money(zelleDue(x.games))}${cashDue(x.games) ? '<div class="small muted">+$10 cash</div>' : ''}</td></tr>`).join('')}
+      <td class="wrap small">${esc(GAMES.filter(g => x.games[g.k]).map(g => g.k === 'champ' ? 'COD' : g.k === 'ctp' ? 'CTP' : g.n.split(' ')[0]).join(', '))}</td><td class="num">${money(zelleDue(x.games))}<div class="small muted">Zelle</div>${cashDue(x.games) ? `<div class="small muted">+${money(cashDue(x.games))} cash</div>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
     ${leadOn(date) && notIn.length ? `<section class="card"><h2>Add a member</h2><div class="row"><select id="addPid" aria-label="Member">${notIn.map(m => `<option value="${esc(m.pid)}">${esc(shortName(m))}</option>`).join('')}</select><button class="btn" id="addGo" data-date="${date}">Add</button></div><p class="small muted">Opens their sign-up so you can pick tee and games. Works after the deadline.</p></section>` : ''}</main>`;
 };
@@ -998,8 +1001,9 @@ document.addEventListener('change', e => {
 document.addEventListener('change', async e => {
   const b = e.target.closest('.paidbox'); if (!b) return;
   const path = `signups/${b.dataset.date}/${b.dataset.guest === '1' ? 'guests' : 'players'}/${b.dataset.id}`;
-  try{ await setDoc(doc(fs, path), { paid:b.checked, paidBy:shortName(S.me)||'', paidAt:now() }, { merge:true });
-    logChange(path, { paid:!b.checked }, { paid:b.checked }); }
+  const fk = b.dataset.cash ? 'cashPaid' : 'paid', rec = b.dataset.cash ? { cashPaid:b.checked, cashBy:shortName(S.me)||'', cashAt:now() } : { paid:b.checked, paidBy:shortName(S.me)||'', paidAt:now() };
+  try{ await setDoc(doc(fs, path), rec, { merge:true });
+    logChange(path, { [fk]:!b.checked }, { [fk]:b.checked }); }
   catch(err){ b.checked = !b.checked; alert(noWrite); }
 });
 document.addEventListener('click', async e => {
@@ -1207,12 +1211,12 @@ function roundGames(date){
     draws.forEach(d => { if (W[d.k]) add(W[d.k], 'Blind Draw', d.amt); });
     out.games.blind = { n, pot:5*n, draws, W, players:bp };
   }
-  // Birdie Pot: natural birdies or better on the GROSS score (strokes never count); pot split per birdie. Collected and paid by Zelle.
+  // Birdie Pot: natural birdies or better on the GROSS score (strokes never count); pot split per birdie. Collected and paid out in cash.
   { const bp = inG('birdie'), pot = 10 * bp.length, list = [];
     bp.forEach(p => p.H.forEach(x => { if (x.g != null && x.g <= x.par - 1) list.push({ id:p.id, h:x.h, g:x.g, par:x.par }); }));
     list.sort((a,b) => a.h - b.h);
     const each = list.length ? pot / list.length : 0, done = bp.length > 0 && bp.every(p => p.done);
-    if (done) list.forEach(b => add(b.id, 'Birdie Pot', each));
+    if (done) list.forEach(b => add(b.id, 'Birdie Pot (cash)', each));
     out.games.birdie = { n:bp.length, pot, list, each, done };
   }
   // Who gets paid: guests' winnings go to the member who brought them
@@ -1424,7 +1428,7 @@ function recapText(date, extra){
   const nx = roundsSorted().filter(x => x.date > date && !isPractice(x.date) && !x.cancelled)[0];
   if (nx) L.push(`📅 *Next up:* ${fmtDay(nx.date, { weekday:'long', month:'short', day:'numeric' })} at ${nx.courseName}, first tee ${fmtTime(nx.firstTee)}.${nx.champIds?.length ? ' 🏆 It’s the Championship!' : ''} Sign up in the app by ${fmtWhen(nx.deadlineMs || defaultDeadline(nx.date))}.`, `   ${pick(['Redemption awaits. Bring your A game, or at least your wallet. 💸', 'Come get your money back. Or donate more. Either way. 😂', 'Fresh week, fresh excuses.'])}`, '');
   if (String(extra || '').trim()) L.push(`📣 ${String(extra).trim()}`, '');
-  L.push('Payouts go out by Zelle. Holler at me if something looks off.', '', 'Good Golf, Good Friends, Good Times', 'Sting Ray 🐟');
+  L.push(`Payouts go out by Zelle${g.birdie.list?.length ? ', Birdie Pot in cash' : ''}. Holler at me if something looks off.`, '', 'Good Golf, Good Friends, Good Times', 'Sting Ray 🐟');
   return L.join('\n');
 }
 function recapCard(date){
@@ -1478,7 +1482,7 @@ function gamesHTML(RG, date){
       `<div class="list">${ct.p3.map(h => `<div class="li"><span class="small muted">Hole ${h}</span><div class="name">${ct.W[h] ? nm(ct.W[h].id) : '—'}</div><b>${ct.W[h] ? money(ct.each) : ''}</b></div>`).join('')}</div>`)
     + sec('Blind Draw', `${bl.n} in · pot ${money(bl.pot)} · drawn with chips`,
       `<div class="list">${bl.draws.map(d => `<div class="li"><span class="small muted">${d.label}</span><div class="name">${bl.W[d.k] ? nm(bl.W[d.k]) : '—'}</div><b>${money(d.amt)}</b></div>`).join('') || '<div class="small muted">Nobody in.</div>'}</div>`)
-    + sec('Birdie Pot', `${bd.n} in · pot ${money(bd.pot)} · natural birdies or better, gross score (no strokes)`,
+    + sec('Birdie Pot (cash)', `${bd.n} in · pot ${money(bd.pot)} · natural birdies or better, gross score (no strokes)`,
       `<div class="list">${bd.list.map(b => `<div class="li"><span class="small muted">Hole ${b.h}</span><div class="name">${nm(b.id)}</div><span class="small">${b.g - b.par <= -2 ? 'eagle' : 'birdie'}</span></div>`).join('') || '<div class="small muted">No natural birdies yet.</div>'}</div>
       ${bd.list.length ? `<div class="small">${bd.list.length} birdie${bd.list.length>1?'s':''} · ${money(bd.each)} each${bd.done ? '' : ' so far'}</div>` : ''}`);
 }

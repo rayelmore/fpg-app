@@ -84,13 +84,13 @@ service cloud.firestore {
         && request.time.toMillis() < get(/databases/$(database)/documents/rounds/$(date)).data.deadlineMs;
     }
     // Only leaders and the Game Coordinator mark payments
-    function noPaid(d) { return !('paid' in d) && !('paidBy' in d) && !('paidAt' in d); }
+    function noPaid(d) { return !('paid' in d) && !('paidBy' in d) && !('paidAt' in d) && !('cashPaid' in d) && !('cashBy' in d) && !('cashAt' in d); }
     // Sign-ups: a member signs himself up, changes or withdraws until the deadline; leaders any time
     match /signups/{date}/players/{pid} {
       allow read: if active();
       allow create: if leadFor(date) || (own(pid) && open(date) && noPaid(request.resource.data));
       allow update: if leadFor(date) || (own(pid) && open(date)
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['paid', 'paidBy', 'paidAt']));
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['paid', 'paidBy', 'paidAt', 'cashPaid', 'cashBy', 'cashAt']));
       allow delete: if leadFor(date) || (own(pid) && open(date));
     }
     // Guests: a member adds or removes only his own guests until the deadline; leaders any time
