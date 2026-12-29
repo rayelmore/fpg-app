@@ -394,11 +394,64 @@ V.me = () => {
       <div class="row" style="margin-top:8px"><button class="btn ghost" id="pwReset">Change password</button><button class="btn ghost" id="signOut">Sign out</button></div><div class="small" id="accMsg" role="status"></div></section></main>`;
 };
 
+/* ---- Annual dues: leaders and admins only. Kept in dues/{year}, which members can't read.
+   { amount, paid: { pid: { paid, how, by, at } } } ---- */
+const duesW = {};
+function watchDues(yr){ if (duesW[yr]) return; S.dues = S.dues || {};
+  duesW[yr] = onSnapshot(doc(fs, `dues/${yr}`), s => { S.dues[yr] = s.exists() ? s.data() : { amount:50, paid:{} }; render(); }, () => { S.dues[yr] = { amount:50, paid:{}, err:true }; render(); }); }
+const duesYear = () => S.edit.duesYr || +todayET().slice(0,4) + (+todayET().slice(5,7) === 12 ? 1 : 0);   // in December, show next year's dues
+V.dues = () => {
+  if (!isLeaderRole()) return `<main><p class="muted">Leaders only.</p></main>`;
+  const yr = duesYear(); watchDues(yr);
+  const D = S.dues?.[yr]; if (!D) return `<main>${back('#admin','Admin')}<p class="muted">Loading…</p></main>`;
+  const amt = +D.amount || 50, P = D.paid || {}, M = sortedMembers().filter(m => m.active !== false || P[m.pid]?.paid);
+  const isPaid = m => !!P[m.pid]?.paid, paid = M.filter(isPaid), owe = M.filter(m => !isPaid(m)), f = S.edit.duesF || 'all';
+  const show = f === 'owe' ? owe : f === 'paid' ? paid : M;
+  const chip = (k, n) => `<button class="btn ${f === k ? '' : 'ghost'}" data-duesf="${k}" style="padding:8px 12px">${n}</button>`;
+  return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>${yr} Dues</h1></div>
+    <div class="row" style="gap:6px"><button class="btn ghost" data-duesyr="${yr - 1}" style="padding:8px 12px">‹ ${yr - 1}</button><button class="btn ghost" data-duesyr="${yr + 1}" style="padding:8px 12px">${yr + 1} ›</button></div>
+    ${D.err ? `<div class="banner">The dues list couldn’t load. Make sure the updated database rules are published.</div>` : ''}
+    <div class="banner${owe.length ? '' : ' good'}" style="margin:10px 0"><b>${paid.length} of ${M.length} paid · ${money(paid.length * amt)} of ${money(M.length * amt)}.</b> ${owe.length ? `${owe.length} still owe ${money(amt)}.` : 'Everybody’s paid up. 🙌'}</div>
+    <section class="card"><div class="row" style="justify-content:space-between;align-items:center"><h2 style="margin:0">Members</h2>
+      <label class="small" style="display:flex;gap:6px;align-items:center">Dues $<input type="number" id="duesAmt" data-yr="${yr}" value="${amt}" min="0" style="width:72px"></label></div>
+      <div class="row" style="gap:6px;margin:8px 0">${chip('all', `All ${M.length}`)}${chip('owe', `Owe ${owe.length}`)}${chip('paid', `Paid ${paid.length}`)}</div>
+      <div class="tablewrap"><table class="compact"><thead><tr><th>Paid</th><th>Member</th><th>How</th></tr></thead><tbody>
+      ${show.map(m => { const x = P[m.pid] || {}; return `<tr><td><input type="checkbox" class="duesbox" data-yr="${yr}" data-pid="${esc(m.pid)}"${x.paid ? ' checked' : ''} aria-label="Dues paid: ${esc(shortName(m))}" style="width:22px;height:22px"></td>
+        <td class="wrap">${esc(shortName(m))}${x.paid && x.by ? `<div class="small muted">ticked by ${esc(x.by)}${x.at ? ' · ' + esc(String(x.at).slice(0,10)) : ''}</div>` : ''}</td>
+        <td>${x.paid ? `<select class="dueshow" data-yr="${yr}" data-pid="${esc(m.pid)}" aria-label="How ${esc(shortName(m))} paid">${['Zelle','Cash'].map(h => `<option${(x.how || 'Zelle') === h ? ' selected' : ''}>${h}</option>`).join('')}</select>` : '<span class="small muted">—</span>'}</td></tr>`; }).join('') || '<tr><td colspan="3" class="muted">Nobody here.</td></tr>'}
+      </tbody></table></div></section>
+    ${owe.length ? `<section class="card"><h2>Nudge the stragglers</h2><p class="small muted" style="margin-top:-6px">A reminder for the WhatsApp group. Edit it before you send.</p>
+      <pre id="duesTxt" style="white-space:pre-wrap;font:14px/1.45 Inter, sans-serif;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px">${esc(duesNudge(yr, amt, owe))}</pre>
+      <div class="row"><button class="btn gold" id="duesCopy">Copy for WhatsApp</button><span class="small" id="duesMsg" role="status"></span></div></section>` : ''}
+    <p class="small muted">Only leaders and admins can see this page. Members never see who has or hasn’t paid.</p></main>`;
+};
+function duesNudge(yr, amt, owe){
+  const lines = ['The tab is open and some of y’all are still on it. 👀', 'Friendly reminder from your favorite fish. 🐟', 'The FPG treasury is looking a little thin. 💸'];
+  return `💰 *${yr} FPG Dues*\n\n${lines[yr % lines.length]} Dues are ${money(amt)}. If you’ve already Zelled, thank you and ignore me.\n\nStill waiting on ${owe.length}: ${owe.map(m => callName(m)).join(', ')}\n\nZelle ${money(amt)} to floridaplayersgroup@gmail.com. Don’t make me come find you. 😂\n\nGood Golf, Good Friends, Good Times\nSting Ray 🐟`;
+}
+document.addEventListener('change', async e => {
+  const t = e.target;
+  if (t.classList?.contains('duesbox')){ const yr = t.dataset.yr, pid = t.dataset.pid, cur = S.dues?.[yr]?.paid?.[pid] || {};
+    const v = t.checked ? { paid:true, how:cur.how || 'Zelle', by:shortName(S.me) || '', at:now() } : { paid:false, by:shortName(S.me) || '', at:now() };
+    try{ await setDoc(doc(fs, `dues/${yr}`), { paid:{ [pid]:v } }, { merge:true }); logChange(`dues/${yr}`, { [pid]:!!cur.paid }, { [pid]:t.checked }); }
+    catch(err){ t.checked = !t.checked; alert(noWrite); } }
+  else if (t.classList?.contains('dueshow')){ try{ await setDoc(doc(fs, `dues/${t.dataset.yr}`), { paid:{ [t.dataset.pid]:{ how:t.value } } }, { merge:true }); }catch(err){ alert(noWrite); } }
+  else if (t.id === 'duesAmt'){ const n = Math.max(0, +t.value || 0); try{ await setDoc(doc(fs, `dues/${t.dataset.yr}`), { amount:n }, { merge:true }); logChange(`dues/${t.dataset.yr}`, null, { amount:n }); }catch(err){ alert(noWrite); } }
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-duesf],[data-duesyr],#duesCopy'); if (!b) return;
+  if (b.dataset.duesf){ S.edit.duesF = b.dataset.duesf; render(); return; }
+  if (b.dataset.duesyr){ S.edit.duesYr = +b.dataset.duesyr; render(); return; }
+  const txt = document.getElementById('duesTxt')?.textContent || '';
+  try{ await navigator.clipboard.writeText(txt); say('duesMsg', 'Copied. Paste it in the FPG WhatsApp.'); }catch(_){ say('duesMsg', 'Couldn’t copy. Press and hold the text to copy it.'); }
+});
+
 V.admin = () => {
   if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
   const tile = (href, t, s) => `<a class="tile" href="${href}"><b>${t}</b><span>${s}</span></a>`;
   return `<main><div class="pagehead"><h1>Admin</h1></div><div class="tiles">
     ${isLeaderRole() ? tile('#indexes','Handicap indexes','Update this week’s GHIN indexes') : ''}
+    ${isLeaderRole() ? tile('#dues','Annual dues','Who has paid · leaders only') : ''}
     ${tile('#payments','Payment handles','Who gets paid where')}
     ${isAdmin() ? tile('#gc','Game Coordinator','Assign or remove') : ''}
     ${isLeaderRole() ? tile('#members','Members','Add, edit, logins') : ''}

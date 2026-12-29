@@ -60,6 +60,9 @@ service cloud.firestore {
         && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['payMethod', 'payHandle', 'at']);
     }
 
+    // Annual dues: leaders and admins only. Members (and the Game Coordinator) can't read who has paid.
+    match /dues/{year} { allow read, write: if leaderRole(); }
+
     // Courses and tees: members read; leaders edit
     match /courses/{id} { allow read: if active(); allow write: if leaderRole(); }
 
