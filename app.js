@@ -406,6 +406,7 @@ V.admin = () => {
     ${isLeaderRole() ? tile('#roundedit/new','Add a round','Schedule a game day') : ''}
     ${isAdmin() ? tile('#import','Import data','Members and courses') : ''}
     ${isLeaderRole() ? tile('#archive','Season archive','Back up a year, then clear it') : ''}
+    ${isAdmin() ? tile('#binvite','Bulk invite','Logins for everyone with no login') : ''}
     ${isAdmin() ? tile('#activity','App activity','Who has opened the app · only you see this') : ''}
     ${isAdmin() ? tile('#history','Change history','Every leader save') : ''}
   </div>
@@ -1980,13 +1981,68 @@ V.activity = () => {
     ${st.err === 'perm' ? '<div class="banner">The database isn’t letting this page read activity yet. Publish the updated rules in Firebase → Firestore Database → Rules, then tap Refresh.</div>' : st.err === 'net' ? '<div class="banner">Couldn’t load activity. Check your connection and tap Refresh.</div>' : ''}
     <section class="card"><div class="small" style="margin-bottom:8px"><b>${opened}</b> of ${rows.length} members have opened the app · <b>${week}</b> this week</div>
       <div class="seg" role="group" aria-label="Show">${Object.entries(F).map(([k, [l, fn]]) => `<button data-actf="${k}" aria-pressed="${st.f === k}">${l} (${rows.filter(fn).length})</button>`).join('')}</div>
+      ${rows.some(r => r.k === 'nologin') ? `<div class="row" style="margin:10px 0 4px"><a class="btn ghost" href="#binvite">Invite everyone with no login (${rows.filter(r => r.k === 'nologin').length})</a></div>` : ''}
       <div class="list">${st.busy && !st.seen ? '<div class="small muted" style="padding:12px 0">Loading…</div>' : list || '<div class="small muted" style="padding:12px 0">Nobody in this list.</div>'}</div></section></main>`;
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-actf],#actRefresh'); if (!b || !S.act) return;
   if (b.id === 'actRefresh'){ S.act.seen = null; S.act.err = ''; render(); } else { S.act.f = b.dataset.actf; render(); } });
 
+/* ---- Bulk invite (Ray only): create logins and send the set-a-password email to every active member with no login ---- */
+async function makeLogin(pid, email, role){
+  const m = S.members[pid]; let step = 'create';
+  try{
+    const pw = Array.from(crypto.getRandomValues(new Uint8Array(18)), x => ('0'+x.toString(16)).slice(-2)).join('') + 'Aa1!';
+    const c = await createUserWithEmailAndPassword(auth2, email, pw); const uid = c.user.uid; try{ await signOut(auth2); }catch(_){}
+    step = 'profile'; await save('users/'+uid, { role, pid, email, name:shortName(m) });
+    step = 'email'; try{ await sendReset(email); }catch(e1){ await new Promise(res => setTimeout(res, 2000)); await sendReset(email); }
+    return { ok:true };
+  }catch(err){
+    const code = err?.code || err?.message || 'error';
+    return { ok:false, step, code, msg: step === 'create' ? (code === 'auth/email-already-in-use' ? 'That email already has a login in Firebase.' : `Couldn’t create the login (${code}).`)
+      : step === 'profile' ? `Login made, but linking it failed (${code}).` : 'Login made, but the email didn’t send. Use “Resend password email” on their page.' };
+  }
+}
+const noLogin = () => sortedMembers().filter(m => m.active !== false && !Object.values(S.users).some(u => u.pid === m.pid));
+const okEmail = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+V.binvite = () => {
+  if (!isAdmin()) return `<main><p class="muted">Administrator only.</p></main>`;
+  const B = S.bi || (S.bi = { sel:{}, email:{}, res:{}, busy:false });
+  const L = noLogin(), done = Object.entries(B.res).filter(([, r]) => r.ok).map(([pid]) => pid);
+  const rows = [...L, ...done.filter(pid => !L.some(m => m.pid === pid)).map(pid => S.members[pid]).filter(Boolean)];
+  const em = m => B.email[m.pid] ?? (S.priv[m.pid]?.email || ''), sel = m => B.sel[m.pid] ?? okEmail(em(m));
+  const n = L.filter(m => sel(m) && okEmail(em(m).trim())).length;
+  return `<main>${back('#admin','Admin')}<div class="pagehead"><h1>Bulk invite</h1></div>
+    <p class="small muted">Every active member without an app login. Each one ticked gets a login and the “Reset your password for FPG App” email from you, the same as inviting them from their page. Fix or add an email right here. Emails typed here aren’t saved to their member record.</p>
+    <section class="card"><div class="list">${rows.map(m => { const r = B.res[m.pid], e = em(m);
+      return `<div class="li" style="display:grid;grid-template-columns:auto 1fr;gap:10px;align-items:start;padding:8px 0;border-bottom:1px solid var(--line)">
+        <input type="checkbox" data-bisel="${esc(m.pid)}"${sel(m) && !r?.ok ? ' checked' : ''}${r?.ok || B.busy ? ' disabled' : ''} aria-label="Invite ${esc(shortName(m))}" style="margin-top:4px;width:20px;height:20px">
+        <div><b>${esc(shortName(m))}</b>${m.nick ? ` <span class="small muted">${esc(m.nick)}</span>` : ''}
+          ${r?.ok ? `<div class="small" style="color:var(--green)"><b>Invited ✓</b> ${esc(e)}</div>` : `<input type="email" data-biemail="${esc(m.pid)}" value="${esc(e)}" placeholder="their@email.com" aria-label="Email for ${esc(shortName(m))}" style="width:100%;margin-top:4px"${B.busy ? ' disabled' : ''}>
+          ${r ? `<div class="small" style="color:#8b1d1d">${esc(r.msg)}</div>` : !okEmail(e.trim()) ? '<div class="small muted">Add an email to invite them.</div>' : ''}`}</div></div>`; }).join('') || '<p class="small muted">Everyone active has a login. 🎉</p>'}</div>
+      ${L.length ? `<div class="row" style="margin-top:12px"><button class="btn gold" id="biGo"${n && !B.busy ? '' : ' disabled'}>${B.busy ? 'Sending…' : `Create logins &amp; send ${n} invite${n === 1 ? '' : 's'}`}</button></div>` : ''}
+      <div class="small" id="biMsg" role="status">${esc(B.msg || '')}</div></section></main>`;
+};
+document.addEventListener('change', e => { const t = e.target; if (!S.bi) return;
+  if (t.dataset.bisel){ S.bi.sel[t.dataset.bisel] = t.checked; render(); }
+  else if (t.dataset.biemail){ S.bi.email[t.dataset.biemail] = t.value.trim(); S.bi.sel[t.dataset.biemail] = okEmail(t.value.trim()); document.activeElement?.blur?.(); render(); } });
+document.addEventListener('click', async e => {
+  const b = e.target.closest('#biGo'); if (!b || !S.bi || S.bi.busy || !isAdmin()) return;
+  const B = S.bi, L = noLogin().filter(m => (B.sel[m.pid] ?? okEmail((B.email[m.pid] ?? S.priv[m.pid]?.email ?? '').trim())));
+  const list = L.map(m => ({ m, email:String(B.email[m.pid] ?? S.priv[m.pid]?.email ?? '').trim().toLowerCase() })).filter(x => okEmail(x.email));
+  const taken = new Set(Object.values(S.users).map(u => u.email)), seen = new Set();
+  if (!list.length || !await ask(`Create logins and email ${list.length} member${list.length === 1 ? '' : 's'} a link to set their password?`)) return;
+  B.busy = true; B.msg = ''; render(); let ok = 0;
+  for (const [i, { m, email }] of list.entries()){
+    say('biMsg', `Inviting ${i + 1} of ${list.length}: ${shortName(m)}…`);
+    if (taken.has(email) || seen.has(email)){ B.res[m.pid] = { ok:false, msg:'That email is already used by another login.' }; continue; }
+    seen.add(email); const r = await makeLogin(m.pid, email, 'member'); B.res[m.pid] = r; if (r.ok){ ok++; B.email[m.pid] = email; }
+    await new Promise(res => setTimeout(res, 400));
+  }
+  B.busy = false; B.msg = `${ok} of ${list.length} invited. Tell them to check Spam or Junk for the email.`; render();
+});
+
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
-const TAB_OF = { try:'home', activity:'admin', member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
+const TAB_OF = { try:'home', activity:'admin', binvite:'admin', member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
 window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;
