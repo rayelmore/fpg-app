@@ -531,14 +531,28 @@ const courseOf = r => S.courses[r?.courseKey] || null;
 const watched = {};
 function watchRound(date){
   if (!date || watched[date] || date === 'try-practice') return;
-  S.su[date] = S.su[date] || { players:{}, guests:{} };
+  S.su[date] = S.su[date] || { players:{}, guests:{}, wait:{} };
   watched[date] = [
+    onSnapshot(collection(fs, `signups/${date}/wait`), s => { S.su[date].wait = {}; s.docs.forEach(d => S.su[date].wait[d.id] = { pid:d.id, ...d.data() }); render(); }, () => {}),
     onSnapshot(collection(fs, `signups/${date}/players`), s => { S.su[date].players = {}; s.docs.forEach(d => S.su[date].players[d.id] = { pid:d.id, ...d.data() }); render(); }, () => {}),
     onSnapshot(collection(fs, `signups/${date}/guests`), s => { S.su[date].guests = {}; s.docs.forEach(d => S.su[date].guests[d.id] = { id:d.id, ...d.data() }); render(); }, () => {}),
     onSnapshot(doc(fs, `pairings/${date}`), s => { S.pair[date] = s.exists() ? s.data() : null; render(); }, () => {})
   ];
 }
-const suOf = date => S.su[date] || { players:{}, guests:{} };
+const suOf = date => { const x = S.su[date] || { players:{}, guests:{} }; if (!x.wait) x.wait = {}; return x; };
+// spots: the round's player limit (Max players, or 4 per tee time); members and guests both take a spot
+const capOf = r => +r?.maxPlayers || (r?.groups || 6) * 4;
+const countIn = date => { const su = suOf(date); return Object.keys(su.players).length + Object.keys(su.guests).length; };
+const spotsLeft = r => capOf(r) - countIn(r.date);
+const waitList = date => Object.values(suOf(date).wait).sort((a,b) => String(a.at).localeCompare(String(b.at)));
+const waitPos = (date, pid) => waitList(date).findIndex(w => w.pid === pid) + 1;   // 0 = not on the list
+const myTurn = (r, pid) => { const n = waitPos(r.date, pid); return n > 0 && n <= spotsLeft(r); };   // a spot is open for them
+function spotsLine(r, light){
+  const cap = capOf(r), n = countIn(r.date), left = cap - n, w = waitList(r.date).length, pct = Math.min(100, Math.round(n / cap * 100));
+  const col = light ? 'rgba(255,255,255,.9)' : 'var(--muted)', track = light ? 'rgba(255,255,255,.25)' : '#e3e6dd', fill = left > 0 ? (light ? '#C9A84C' : 'var(--green)') : '#b3261e';
+  return `<div class="spots" style="margin-top:10px"><div style="height:8px;border-radius:4px;background:${track};overflow:hidden"><div style="height:100%;width:${pct}%;background:${fill}"></div></div>
+    <div class="small" style="margin-top:4px;color:${col}">${left > 0 ? `<b>${left} of ${cap} spot${cap === 1 ? '' : 's'} open</b> · ${n} signed up` : `<b>Full</b> · all ${cap} spots taken`}${w ? ` · ${w} on the waiting list` : ''}</div></div>`;
+}
 const nameOf = id => { const m = S.members[id]; if (m) return callName(m) === m.first ? shortName(m) : `${m.first} ‘${m.nick}’ ${m.last}`; const g = Object.values(S.su).map(x => x.guests[id]).find(Boolean); return g ? `${g.first} ${g.last} (guest)` : id; };
 const shortOf = id => { const m = S.members[id]; if (m) return m.nick || `${m.first} ${(m.last||'')[0]||''}.`; const g = Object.values(S.su).map(x => x.guests[id]).find(Boolean); return g ? `${g.first} ${(g.last||'')[0]||''}. (G)` : id; };
 // who's in, with their tee and strokes for that round
@@ -573,7 +587,11 @@ function nextCard(r){
   const n = strokes(S.me?.index, t, S.me?.gender||'M');
   const days = Math.max(0, Math.ceil((etMs(r.date, 0, 0) - Date.now()) / 864e5));
   const z = mine ? zelleDue(mine.games) + myGuests.reduce((a,g) => a + zelleDue(g.games), 0) : 0, cash = mine ? cashDue(mine.games) + myGuests.reduce((a,g) => a + cashDue(g.games), 0) : 0;
-  const status = mine
+  const wpos = !mine ? waitPos(r.date, me) : 0, turn = wpos && myTurn(r, me), full = !mine && spotsLeft(r) <= 0;
+  const status = !mine && turn && open ? `<div class="instat"><b>A spot opened up for you!</b> Claim it before sign-up closes ${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}.</div>`
+    : !mine && wpos ? `<div class="instat">You’re <b>#${wpos} on the waiting list</b>. If a spot opens for you, it shows here.${!open ? ' Sign-up has closed, so a leader will move you in if a spot opens.' : ''}</div>`
+    : !mine && full && open ? `<div class="instat"><b>This round is full.</b> Join the waiting list and you’ll see it here if a spot opens.</div>`
+    : mine
     ? `<div class="instat"><b>You’re in</b> · ${t ? `<span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span> ${n ?? '—'} strokes` : ''}${myGuests.length ? ` · ${myGuests.length} guest${myGuests.length>1?'s':''}` : ''}
        <div class="small">${z ? `Zelle ${money(z)} to floridaplayersgroup@gmail.com by ${fmtWhen(r.payByMs || defaultPayBy(r.date))}` : 'No Zelle games'}${cash ? ` · ${money(cash)} cash for the Birdie Pot` : ''}${mine.paid ? ' · <b>Paid ✓</b>' : ''}</div></div>`
     : open ? `<div class="instat">Sign up by <b>${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}</b>${t ? ` · your tee: <span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span> ${n ?? '—'} strokes` : ''}</div>`
@@ -583,9 +601,10 @@ function nextCard(r){
     <div><div class="course">${esc(r.courseName || c?.name || '')}</div><div class="meta">${fmtDay(r.date,{weekday:'long'})} · ${fmtTime(r.firstTee)}${r.greenFee ? ` · Green fee ${money(+r.greenFee)}` : ''}</div>
     <div class="meta small">${days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days away`}</div></div></div>
     ${r.notes ? `<div class="note">${esc(r.notes)}</div>` : ''}
+    ${spotsLine(r, true)}
     ${status}
     ${isRoundDay(r) && pubGroups(r.date).length ? `<div class="row" style="margin-top:12px">${groupOf(r.date, me) >= 0 || leadOn(r.date) ? `<a class="btn gold" href="#score/${r.date}">Score my group</a>` : ''}<a class="btn ghostw" href="#live/${r.date}">Live leaderboard</a></div>`
-      : `<div class="row" style="margin-top:12px">${open || leadOn(r.date) ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div>`}</section>`;
+      : `<div class="row" style="margin-top:12px">${open || leadOn(r.date) ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : turn ? 'Claim my spot' : wpos ? 'My waiting-list spot' : full ? 'Join the waiting list' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div>`}</section>`;
 }
 function playingCard(r){
   if (!r) return '';
@@ -665,11 +684,13 @@ V.round = date => {
     <div class="muted">${fmtDay(date,{weekday:'long',month:'long',day:'numeric'})} · first tee ${fmtTime(r.firstTee)} · ${r.groups||6} tee times${r.greenFee ? ` · green fee ${money(+r.greenFee)}` : ''}</div>
     ${r.notes ? `<div class="banner">${esc(r.notes)}</div>` : ''}
     <section class="card"><div class="small">Sign-up ${open ? 'closes' : 'closed'} <b>${fmtWhen(r.deadlineMs || defaultDeadline(date))}</b> · Zelle due <b>${fmtWhen(r.payByMs || defaultPayBy(date))}</b></div>
-      <div class="row" style="margin-top:10px">${open || leadOn(date) ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : 'Sign up'}</a>` : ''}
+      ${spotsLine(r)}
+      <div class="row" style="margin-top:10px">${open || leadOn(date) ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : myTurn(r, S.prof?.pid) ? 'Claim my spot' : waitPos(date, S.prof?.pid) ? 'My waiting-list spot' : spotsLeft(r) <= 0 ? 'Join the waiting list' : 'Sign up'}</a>` : ''}
       ${leadOn(date) ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
       ${pubGroups(date).length && (isRoundDay(r) || r.status === 'final' || leadOn(date)) ? `<div class="row" style="margin-top:10px">${r.status !== 'final' ? `<a class="btn" href="#score/${date}">Score</a>` : ''}<a class="btn ghost" href="#live/${date}">${r.status === 'final' ? 'Results' : 'Leaderboard'}</a>${r.status === 'final' ? `<a class="btn ghost" href="#report/${date}">Round report</a>` : ''}</div>` : ''}</section>
     ${p && p.status === 'published' ? card('Pairings', `<div class="pgroups">${p.groups.map((g,i) => `<div class="pg${g.ids.includes(S.prof?.pid)?' mine':''}"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(nameOf(id))}</div>`).join('')}</div>`).join('')}</div>`) : ''}
-    ${card(`Who’s playing · ${L.length}`, L.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Tee</th><th class="num">Strokes</th></tr></thead><tbody>${L.map(x => `<tr><td class="wrap">${esc(x.name)}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td><td>${x.tee ? `<span class="teechip t-${esc(x.tee.name.toLowerCase())}">${esc(x.tee.name)}</span>` : '—'}</td><td class="num">${x.strokes ?? '—'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No one yet.</p>')}</main>`;
+    ${card(`Who’s playing · ${L.length}`, L.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Tee</th><th class="num">Strokes</th></tr></thead><tbody>${L.map(x => `<tr><td class="wrap">${esc(x.name)}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td><td>${x.tee ? `<span class="teechip t-${esc(x.tee.name.toLowerCase())}">${esc(x.tee.name)}</span>` : '—'}</td><td class="num">${x.strokes ?? '—'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No one yet.</p>')}
+    ${waitList(date).length ? card(`Waiting list · ${waitList(date).length}`, `<ol class="small" style="margin:0;padding-left:20px">${waitList(date).map(w => `<li>${esc(nameOf(w.pid))}</li>`).join('')}</ol><p class="small muted" style="margin-bottom:0">When a spot opens, the next person on the list sees it on Home and can claim it.</p>`) : ''}</main>`;
 };
 
 /* ---- Sign up (me and my guests) ---- */
@@ -681,8 +702,10 @@ V.signup = arg => {
   const open = isOpen(r), cur = suOf(date).players[pid];
   if (!open && !leadOn(date)) return `<main>${rback(date)}<div class="banner">Sign-up closed ${fmtWhen(r.deadlineMs || defaultDeadline(date))}. Ask a leader to add you.</div></main>`;
   const tees = c ? teesFor(c, m.gender||'M') : [];
-  const curTee = cur?.tee || (c && myTee(c, m)?.key);
-  const g = S.edit.games || cur?.games || Object.fromEntries(GAMES.map(x => [x.k, !(x.members && !hasQuota(m))]));
+  const wcur = !cur ? suOf(date).wait[pid] : null, turn = !cur && myTurn(r, pid), lead = leadOn(date);
+  const toWait = !cur && !turn && !lead && (wcur || spotsLeft(r) <= 0), overCap = !cur && lead && spotsLeft(r) <= 0;
+  const curTee = cur?.tee || wcur?.tee || (c && myTee(c, m)?.key);
+  const g = S.edit.games || cur?.games || wcur?.games || Object.fromEntries(GAMES.map(x => [x.k, !(x.members && !hasQuota(m))]));
   S.edit.games = g;
   const guests = Object.values(suOf(date).guests).filter(x => x.host === pid);
   const gameBoxes = (gm, isGuest, idp) => GAMES.map(x => { const dis = x.members && (isGuest || !hasQuota(m));
@@ -690,7 +713,11 @@ V.signup = arg => {
   return `<main>${rback(date)}<div class="pagehead"><h1>${pid === S.prof?.pid ? 'Sign up' : esc(shortName(m))}</h1></div>
     <div class="muted">${fmtDay(date,{weekday:'long',month:'short',day:'numeric'})} · ${esc(r.courseName)} · ${fmtTime(r.firstTee)}</div>
     ${!open ? '<div class="banner">Sign-up is closed; you’re changing this as a leader.</div>' : ''}
-    <section class="card"><form class="form" id="suForm" data-date="${date}" data-pid="${esc(pid)}">
+    ${spotsLine(r)}
+    ${turn ? '<div class="banner good"><b>A spot opened up for you.</b> Check your tee and games, then tap Claim my spot.</div>' : ''}
+    ${toWait ? `<div class="banner">${wcur ? `You’re <b>#${waitPos(date, pid)} on the waiting list</b>. If a spot opens for you, it shows on Home and here, and you can claim it. You can update your tee and games below.` : '<b>This round is full.</b> Join the waiting list with your tee and games. If a spot opens for you, it shows on Home and here, and you can claim it.'}</div>` : ''}
+    ${overCap ? `<div class="banner">The round is full (${countIn(date)} of ${capOf(r)}). As a leader you can still add ${pid === S.prof?.pid ? 'yourself' : esc(shortName(m))}, which goes over the limit.${waitPos(date, pid) ? ` They’re #${waitPos(date, pid)} on the waiting list.` : ''}</div>` : ''}
+    <section class="card"><form class="form" id="suForm" data-date="${date}" data-pid="${esc(pid)}"${toWait ? ' data-wait="1"' : ''}>
       <fieldset style="border:0;padding:0;margin:0"><legend><b>Tee box</b> <span class="small muted">· pick where you’re playing from</span></legend>
         ${tees.length ? `<div class="teepick">${tees.map(t => { const n = strokes(m.index, t, m.gender||'M'), usual = t.key === (c && myTee(c, m)?.key);
           return `<label class="teeopt"><input type="radio" name="tee" value="${esc(t.key)}"${t.key===curTee?' checked':''} required><span class="teechip t-${esc(t.name.toLowerCase().split(' ')[0])}">${esc(t.name)}</span>
@@ -699,7 +726,7 @@ V.signup = arg => {
       </fieldset>
       <div><div class="row" style="justify-content:space-between"><b>Games</b><button type="button" class="linkbtn" id="suAll" style="margin:0">All in</button></div>${gameBoxes(g, false, 'g_')}</div>
       <div class="small" id="suTotal"></div>
-      <div class="row"><button class="btn" type="submit">${cur ? 'Save changes' : 'Sign me up'}</button>${cur ? `<button type="button" class="btn ghost danger" id="suOut" data-date="${date}" data-pid="${esc(pid)}">Withdraw</button>` : ''}<span class="small" id="suMsg" role="status"></span></div>
+      <div class="row"><button class="btn" type="submit">${cur ? 'Save changes' : turn ? 'Claim my spot' : toWait ? (wcur ? 'Update my waiting-list spot' : 'Join the waiting list') : 'Sign me up'}</button>${cur ? `<button type="button" class="btn ghost danger" id="suOut" data-date="${date}" data-pid="${esc(pid)}">Withdraw</button>` : ''}${wcur ? `<button type="button" class="btn ghost danger" id="wOut" data-date="${date}" data-pid="${esc(pid)}">Leave the waiting list</button>` : ''}<span class="small" id="suMsg" role="status"></span></div>
     </form></section>
     <section class="card"><h2>Guests</h2>${guests.map(x => `<div class="li" style="grid-template-columns:1fr auto"><div><b>${esc(x.first)} ${esc(x.last)}</b><div class="small muted">Index ${fmtIdx(x.index)} · ${esc(gameList(x.games))}</div></div><button class="linkbtn danger" data-rmguest="${esc(x.id)}" data-date="${date}">Remove</button></div>`).join('') || '<p class="muted small">No guests.</p>'}
       ${S.edit.addGuest ? `<form class="form" id="gForm2" data-date="${date}" data-host="${esc(pid)}" style="margin-top:10px">
@@ -709,7 +736,7 @@ V.signup = arg => {
           <label>Tee<select name="tee">${c ? [...teesFor(c,'M'), ...teesFor(c,'F')].map(t => `<option value="${esc(t.key)}">${esc(t.name)} · ${(+t.yards).toLocaleString()} yd</option>`).join('') : ''}</select></label></div>
         <div><b>Games</b>${gameBoxes(Object.fromEntries(GAMES.map(x => [x.k, !x.members])), true, 'gg_')}</div>
         <div class="row"><button class="btn" type="submit">Add guest</button><button type="button" class="linkbtn" id="gCancel">Cancel</button><span class="small" id="gMsg2" role="status"></span></div></form>`
-      : `<button class="btn ghost" id="gAdd" style="margin-top:8px">Add a guest</button>`}
+      : !lead && spotsLeft(r) <= 0 ? '<p class="small muted" style="margin-top:8px">The round is full, so guests can’t be added. Ask a leader if you need to bring someone.</p>' : !cur && !lead ? '<p class="small muted" style="margin-top:8px">Sign up first, then add a guest.</p>' : `<button class="btn ghost" id="gAdd" style="margin-top:8px">Add a guest</button>`}
       <p class="small muted">Guests play every game except Quota. Their winnings go to you unless they have their own Zelle.</p></section></main>`;
 };
 function suTotal(){
@@ -724,9 +751,13 @@ V.manage = date => {
   const r = S.rounds[date]; if (!r) return `<main>${back('#schedule','Schedule')}<p class="muted">Round not found.</p></main>`;
   watchRound(date);
   const L = lineup(r), z = L.reduce((a,x) => a + zelleDue(x.games), 0), paid = L.filter(x => x.paid).reduce((a,x) => a + zelleDue(x.games), 0);
-  const notIn = sortedMembers().filter(m => m.active !== false && !suOf(date).players[m.pid]);
+  const notIn = sortedMembers().filter(m => m.active !== false && !suOf(date).players[m.pid]), WL = waitList(date);
   return `<main>${rback(date)}<div class="pagehead"><h1>Sign-ups</h1></div>
     <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players · Zelle ${money(paid)} of ${money(z)} in</div>
+    ${spotsLine(r)}
+    ${WL.length ? `<section class="card"><h2>Waiting list · ${WL.length}</h2>${spotsLeft(r) > 0 ? `<div class="banner good" style="margin:0 0 8px">${spotsLeft(r)} spot${spotsLeft(r) === 1 ? '' : 's'} open. The next ${Math.min(spotsLeft(r), WL.length) === 1 ? 'person sees' : Math.min(spotsLeft(r), WL.length) + ' people see'} it on Home and can claim it${isOpen(r) ? '' : ', but sign-up has closed, so move them in yourself'}.</div>` : ''}
+      ${WL.map((w, i) => `<div class="li" style="display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:6px 0"><b>#${i + 1}</b><div>${esc(nameOf(w.pid))}<div class="small muted">${esc(gameList(w.games || {}))}</div></div><button class="btn ghost" id="wMove" data-date="${date}" data-pid="${esc(w.pid)}">Move in</button></div>`).join('')}
+      <p class="small muted" style="margin-bottom:0">Moving someone in puts them in the round with the tee and games they picked. Let them know by text.</p></section>` : ''}
     <div class="tablewrap"><table><thead><tr><th>Paid</th><th>Player</th><th>Games</th><th class="num">Zelle</th></tr></thead><tbody>
     ${L.map(x => `<tr><td><input type="checkbox" class="paidbox" data-date="${date}" data-id="${esc(x.id)}" data-guest="${x.guest?1:0}"${x.paid?' checked':''} aria-label="Paid: ${esc(x.name)}"></td>
       <td class="wrap">${x.guest ? esc(x.name) : `<a href="#signup/${date}/${esc(x.id)}">${esc(x.name)}</a>`}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td>
@@ -765,7 +796,9 @@ V.roundedit = date => {
       <div class="grid2"><label>Date<input type="date" name="date" value="${esc(r.date)}" ${isNew ? '' : 'disabled'} required></label>
         <label>Course<select name="courseKey" required>${sortedCourses().map(c => `<option value="${esc(c.key)}"${c.key===r.courseKey?' selected':''}>${esc(c.name)}${c.regular?'':' (special)'}</option>`).join('')}</select></label></div>
       <div class="grid3"><label>First tee time<input type="time" name="firstTee" value="${esc(r.firstTee)}" required></label><label>Tee times<input type="number" name="groups" value="${r.groups}" min="1" max="20"></label><label>Minutes apart<input type="number" name="interval" value="${r.interval}" min="5" max="20"></label></div>
-      <label>Green fee ($)<input type="text" inputmode="decimal" name="greenFee" value="${esc(r.greenFee)}"></label>
+      <div class="grid2"><label>Green fee ($)<input type="text" inputmode="decimal" name="greenFee" value="${esc(r.greenFee)}"></label>
+        <label>Max players<input type="number" name="maxPlayers" value="${esc(r.maxPlayers || '')}" min="1" max="80" placeholder="${(r.groups || 6) * 4} (4 per tee time)"></label></div>
+      <p class="small muted" style="margin-top:-4px">Leave Max players blank to use 4 per tee time. Guests take a spot too. When the round is full, new sign-ups go on a waiting list.</p>
       <label>Notes for members<textarea name="notes">${esc(r.notes)}</textarea></label>
       <p class="small muted">Sign-up closes the Thursday before at 12:00 PM and Zelle is due Friday at 3:00 PM (Eastern), set automatically from the date.</p>
       <div class="row"><button class="btn" type="submit">${isNew ? 'Add round' : 'Save'}</button>${!isNew && isAdmin() ? `<button type="button" class="btn ghost danger" id="rDel" data-date="${esc(date)}">Delete round</button>` : ''}<span class="small" id="rMsg" role="status"></span></div>
@@ -930,6 +963,12 @@ document.addEventListener('click', async e => {
     case 'gCancel': S.edit.addGuest = false; blurRender(); return;
     case 'suOut': if (await ask('Withdraw from this round?')){ try{ await deleteDoc(doc(fs, `signups/${b.dataset.date}/players/${b.dataset.pid}`)); if (isLead()) logChange(`signups/${b.dataset.date}/players/${b.dataset.pid}`, { in:true }, null); location.hash = '#round/'+b.dataset.date; }catch(err){ say('suMsg', noWrite); } } return;
     case 'addGo': location.hash = `#signup/${b.dataset.date}/${$('#addPid').value}`; return;
+    case 'wOut': if (await ask('Leave the waiting list for this round?')){ try{ await deleteDoc(doc(fs, `signups/${b.dataset.date}/wait/${b.dataset.pid}`)); location.hash = '#round/'+b.dataset.date; }catch(err){ say('suMsg', noWrite); } } return;
+    case 'wMove': { const d = b.dataset.date, w = suOf(d).wait[b.dataset.pid]; if (!w) return;
+      if (!await ask(`Move ${shortName(S.members[w.pid])} from the waiting list into the round?${spotsLeft(S.rounds[d]) <= 0 ? ' The round is full, so this goes over the limit.' : ''}`)) return;
+      try{ const { pid, tee, teeRole, games } = w; const v = { pid, tee:tee||'', teeRole:teeRole||'default', games:games||{}, at:now(), by:shortName(S.me)||'' };
+        await setDoc(doc(fs, `signups/${d}/players/${pid}`), v, { merge:true }); await deleteDoc(doc(fs, `signups/${d}/wait/${pid}`)); logChange(`signups/${d}/players/${pid}`, null, v); toast(`${shortName(S.members[pid])} is in. Let them know!`); }
+      catch(err){ alert(noWrite); } return; }
     case 'pClear': P.groups.forEach(g => g.ids = []); render(); return;
     case 'pAddTime': { const last = P.groups[P.groups.length-1]?.time || S.rounds[S.edit.pairDate].firstTee; let [h,m] = last.split(':').map(Number); m += S.rounds[S.edit.pairDate].interval || 8; h += Math.floor(m/60); m %= 60;
       P.groups.push({ time:`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`, ids:[] }); render(); return; }
@@ -958,14 +997,23 @@ document.addEventListener('submit', async e => {
   if (f.id === 'suForm'){
     const date = f.dataset.date, pid = f.dataset.pid, games = Object.fromEntries(GAMES.map(x => [x.k, !!F['g_'+x.k]]));
     const c = courseOf(S.rounds[date]), t = c && teesFor(c, S.members[pid]?.gender||'M').find(x => x.key === F.tee);
-    const cur = suOf(date).players[pid];
+    const cur = suOf(date).players[pid], r0 = S.rounds[date], wcur = suOf(date).wait[pid];
+    const toWait = f.dataset.wait === '1' || (!cur && !leadOn(date) && !myTurn(r0, pid) && spotsLeft(r0) <= 0);
+    if (toWait){
+      const w = { pid, tee:F.tee||'', teeRole:t?.role||'default', games, at:wcur?.at || now(), by:shortName(S.me)||'' };
+      try{ await setDoc(doc(fs, `signups/${date}/wait/${pid}`), w, { merge:true }); S.edit.games = null; location.hash = '#round/'+date;
+        toast(wcur ? 'Waiting-list spot updated.' : `You’re on the waiting list (#${waitList(date).length + 1}). If a spot opens for you, it shows on Home.`); }
+      catch(err){ say('suMsg', err?.code === 'permission-denied' ? 'Sign-up is closed for this round. Ask a leader.' : noWrite); }
+      return;
+    }
     const v = { pid, tee:F.tee||'', teeRole:t?.role||'default', games, at:cur?.at || now(), by:shortName(S.me)||'' };
-    try{ await setDoc(doc(fs, `signups/${date}/players/${pid}`), v, { merge:true }); if (isLead() && pid !== S.prof?.pid) logChange(`signups/${date}/players/${pid}`, cur || null, v);
+    try{ await setDoc(doc(fs, `signups/${date}/players/${pid}`), v, { merge:true }); if (wcur) deleteDoc(doc(fs, `signups/${date}/wait/${pid}`)).catch(() => {}); if (isLead() && pid !== S.prof?.pid) logChange(`signups/${date}/players/${pid}`, cur || null, v);
       S.edit.games = null; say('suMsg', 'Saved.'); location.hash = '#round/'+date; }
     catch(err){ say('suMsg', err?.code === 'permission-denied' ? 'Sign-up is closed for this round. Ask a leader to add you.' : noWrite); }
   }
   if (f.id === 'gForm2'){
     const idx = num(F.index); if (idx == null || isNaN(idx)){ say('gMsg2','Enter the guest’s Handicap Index.'); return; }
+    if (!leadOn(f.dataset.date) && spotsLeft(S.rounds[f.dataset.date]) <= 0){ say('gMsg2','The round is full, so guests can’t be added. Ask a leader.'); return; }
     const games = Object.fromEntries(GAMES.map(x => [x.k, !x.members && !!F['gg_'+x.k]]));
     const tee = F.tee, gender = F.gender === 'F' ? 'F' : 'M';   // the guest's own gender decides the rating, whichever tee they play
     const tt = (courseOf(S.rounds[f.dataset.date])?.tees || []).find(x => x.key === tee);
@@ -978,7 +1026,7 @@ document.addEventListener('submit', async e => {
     const date = f.dataset.date || F.date; if (!date){ say('rMsg','Pick a date.'); return; }
     if (!f.dataset.date && S.rounds[date]){ say('rMsg','There’s already a round that day.'); return; }
     const c = S.courses[F.courseKey];
-    const v = { date, courseKey:F.courseKey, courseName:c?.name||'', firstTee:F.firstTee, groups:+F.groups||6, interval:+F.interval||8, greenFee:num(F.greenFee), notes:F.notes.trim(), deadlineMs:defaultDeadline(date), payByMs:defaultPayBy(date), status:S.rounds[date]?.status || 'open' };
+    const v = { date, courseKey:F.courseKey, courseName:c?.name||'', firstTee:F.firstTee, groups:+F.groups||6, interval:+F.interval||8, maxPlayers:num(F.maxPlayers) || null, greenFee:num(F.greenFee), notes:F.notes.trim(), deadlineMs:defaultDeadline(date), payByMs:defaultPayBy(date), status:S.rounds[date]?.status || 'open' };
     try{ await save('rounds/'+date, v); location.hash = '#round/'+date; }catch(err){ say('rMsg', noWrite); }
   }
 });

@@ -101,6 +101,13 @@ service cloud.firestore {
       allow delete: if leadFor(date) || (active() && open(date) && resource.data.host == me().pid);
     }
     // Pairings: members read; leaders and the Game Coordinator build and publish
+    // Waiting list for a full round: a member adds, updates or removes only himself while sign-up is open; leaders manage it
+    match /signups/{date}/wait/{pid} {
+      allow read: if active();
+      allow create, update: if leadFor(date) || (own(pid) && open(date) && noPaid(request.resource.data));
+      allow delete: if leadFor(date) || own(pid);
+    }
+
     match /pairings/{date} { allow read: if active(); allow write: if leadFor(date); }
     // Results: members read; Ray imports old rounds; leaders and the Game Coordinator finalize new ones
     match /history/{date} { allow read: if active(); allow write: if admin() || leadFor(date); }
