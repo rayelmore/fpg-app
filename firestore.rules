@@ -20,12 +20,15 @@ service cloud.firestore {
     function admin() { return hasProfile() && me().role == 'admin'; }
     // Leaders: Ray (admin), Kelleye and Bridgette (leader)
     function leaderRole() { return hasProfile() && me().role in ['leader', 'admin']; }
-    // Game Coordinator: one player, one round. Checked on every read, so removal takes effect at once.
+    // Game Coordinator: one player, one round. Checked on every request, so removal takes effect at once.
     function isGC() {
       return active() && exists(/databases/$(database)/documents/settings/gc)
         && get(/databases/$(database)/documents/settings/gc).data.pid == me().pid;
     }
     function lead() { return leaderRole() || isGC(); }
+    // The Game Coordinator's powers cover only the round they were assigned (settings/gc.date)
+    function gcFor(date) { return isGC() && get(/databases/$(database)/documents/settings/gc).data.date == date; }
+    function leadFor(date) { return leaderRole() || gcFor(date); }
     function own(pid) { return active() && me().pid == pid; }
     // a payment handle is a phone, email or $cashtag; long digit strings (account/card numbers) are refused
     function handleOk(d) {
@@ -35,7 +38,7 @@ service cloud.firestore {
 
     // Login profiles: who is who, and their role. Only Ray manages roles.
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || lead());
+      allow read: if signedIn() && (request.auth.uid == uid || leaderRole());
       allow create: if admin() || (request.auth.uid == uid && isRay() && request.resource.data.role == 'admin');
       allow update, delete: if admin();
     }
@@ -73,7 +76,7 @@ service cloud.firestore {
     match /rounds/{date} {
       allow read: if active();
       allow write: if leaderRole();
-      allow update: if isGC() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'finalBy', 'finalAt', 'reopenedBy', 'reopenedAt']);
+      allow update: if gcFor(date) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'finalBy', 'finalAt', 'reopenedBy', 'reopenedAt']);
     }
     // Before the round's sign-up deadline (Thursday 12:00 PM, stored on the round)
     function open(date) {
@@ -85,22 +88,22 @@ service cloud.firestore {
     // Sign-ups: a member signs himself up, changes or withdraws until the deadline; leaders any time
     match /signups/{date}/players/{pid} {
       allow read: if active();
-      allow create: if lead() || (own(pid) && open(date) && noPaid(request.resource.data));
-      allow update: if lead() || (own(pid) && open(date)
+      allow create: if leadFor(date) || (own(pid) && open(date) && noPaid(request.resource.data));
+      allow update: if leadFor(date) || (own(pid) && open(date)
         && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['paid', 'paidBy', 'paidAt']));
-      allow delete: if lead() || (own(pid) && open(date));
+      allow delete: if leadFor(date) || (own(pid) && open(date));
     }
     // Guests: a member adds or removes only his own guests until the deadline; leaders any time
     match /signups/{date}/guests/{gid} {
       allow read: if active();
-      allow create: if lead() || (active() && open(date) && request.resource.data.host == me().pid && noPaid(request.resource.data));
-      allow update: if lead();
-      allow delete: if lead() || (active() && open(date) && resource.data.host == me().pid);
+      allow create: if leadFor(date) || (active() && open(date) && request.resource.data.host == me().pid && noPaid(request.resource.data));
+      allow update: if leadFor(date);
+      allow delete: if leadFor(date) || (active() && open(date) && resource.data.host == me().pid);
     }
     // Pairings: members read; leaders and the Game Coordinator build and publish
-    match /pairings/{date} { allow read: if active(); allow write: if lead(); }
+    match /pairings/{date} { allow read: if active(); allow write: if leadFor(date); }
     // Results: members read; Ray imports old rounds; leaders and the Game Coordinator finalize new ones
-    match /history/{date} { allow read: if active(); allow write: if admin() || lead(); }
+    match /history/{date} { allow read: if active(); allow write: if admin() || leadFor(date); }
 
     // Live scoring on round day
     function inGroup(date, g, id) {
@@ -114,19 +117,19 @@ service cloud.firestore {
     // CTP winners and blind draw: leaders and the GC anything; a group's app scorer may set closest to the pin
     match /live/{date} {
       allow read: if active();
-      allow write: if lead();
+      allow write: if leadFor(date);
       allow create, update: if active() && request.resource.data.diff(resource == null ? {} : resource.data).affectedKeys().hasOnly(['ctp']);
     }
     // Who keeps score in the app for each group: a player in that group claims it for himself
     match /live/{date}/groups/{g} {
       allow read: if active();
-      allow write: if lead();
+      allow write: if leadFor(date);
       allow create, update: if active() && request.resource.data.scorer == me().pid && inGroup(date, g, me().pid);
     }
     // Scorecards: the group's app scorer enters scores for players in his group
     match /live/{date}/cards/{id} {
       allow read: if active();
-      allow write: if lead();
+      allow write: if leadFor(date);
       allow create, update: if active() && request.resource.data.group is int
         && scorerOf(date, string(request.resource.data.group)) && inGroup(date, string(request.resource.data.group), id);
     }
@@ -146,12 +149,12 @@ service cloud.firestore {
     match /side/{id} {
       allow read: if active();
       allow create: if active() && request.resource.data.byPid == me().pid;
-      allow update, delete: if lead() || (active() && resource.data.byPid == me().pid);
+      allow update, delete: if leaderRole() || (active() && resource.data.byPid == me().pid);
       allow update: if active() && inSide(id) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ctpW']);
     }
     match /side/{id}/players/{pid} {
       allow read: if active();
-      allow write: if lead() || (active() && (sideBy(id) || inSide(id) || pid == me().pid));
+      allow write: if leaderRole() || (active() && (sideBy(id) || inSide(id) || pid == me().pid));
     }
 
     // Change History: leaders add entries, only Ray reads, nobody edits or erases

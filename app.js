@@ -68,6 +68,8 @@ const isAdmin = () => role() === 'admin';
 const isLeaderRole = () => ['admin','leader'].includes(role());
 const isGC = () => !!(S.gc && S.gc.pid && S.prof && S.gc.pid === S.prof.pid);
 const isLead = () => isLeaderRole() || isGC();
+// Leader powers on one round: leaders on every round, the Game Coordinator only on the round they were assigned
+const leadOn = date => isLeaderRole() || (isGC() && S.gc?.date === date);
 const roleName = r => ({admin:'Administrator', leader:'Leader', member:'Member', disabled:'Disabled'}[r] || r);
 
 /* ---------- golf math ---------- */
@@ -579,8 +581,8 @@ function nextCard(r){
     <div class="meta small">${days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days away`}</div></div></div>
     ${r.notes ? `<div class="note">${esc(r.notes)}</div>` : ''}
     ${status}
-    ${isRoundDay(r) && pubGroups(r.date).length ? `<div class="row" style="margin-top:12px">${groupOf(r.date, me) >= 0 || isLead() ? `<a class="btn gold" href="#score/${r.date}">Score my group</a>` : ''}<a class="btn ghostw" href="#live/${r.date}">Live leaderboard</a></div>`
-      : `<div class="row" style="margin-top:12px">${open || isLead() ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div>`}</section>`;
+    ${isRoundDay(r) && pubGroups(r.date).length ? `<div class="row" style="margin-top:12px">${groupOf(r.date, me) >= 0 || leadOn(r.date) ? `<a class="btn gold" href="#score/${r.date}">Score my group</a>` : ''}<a class="btn ghostw" href="#live/${r.date}">Live leaderboard</a></div>`
+      : `<div class="row" style="margin-top:12px">${open || leadOn(r.date) ? `<a class="btn gold" href="#signup/${r.date}">${mine ? 'Change my sign-up' : 'Sign up'}</a>` : ''}<a class="btn ghostw" href="#round/${r.date}">Round details</a></div>`}</section>`;
 }
 function playingCard(r){
   if (!r) return '';
@@ -660,9 +662,9 @@ V.round = date => {
     <div class="muted">${fmtDay(date,{weekday:'long',month:'long',day:'numeric'})} · first tee ${fmtTime(r.firstTee)} · ${r.groups||6} tee times${r.greenFee ? ` · green fee ${money(+r.greenFee)}` : ''}</div>
     ${r.notes ? `<div class="banner">${esc(r.notes)}</div>` : ''}
     <section class="card"><div class="small">Sign-up ${open ? 'closes' : 'closed'} <b>${fmtWhen(r.deadlineMs || defaultDeadline(date))}</b> · Zelle due <b>${fmtWhen(r.payByMs || defaultPayBy(date))}</b></div>
-      <div class="row" style="margin-top:10px">${open || isLead() ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : 'Sign up'}</a>` : ''}
-      ${isLead() ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
-      ${pubGroups(date).length && (isRoundDay(r) || r.status === 'final' || isLead()) ? `<div class="row" style="margin-top:10px">${r.status !== 'final' ? `<a class="btn" href="#score/${date}">Score</a>` : ''}<a class="btn ghost" href="#live/${date}">${r.status === 'final' ? 'Results' : 'Leaderboard'}</a>${r.status === 'final' ? `<a class="btn ghost" href="#report/${date}">Round report</a>` : ''}</div>` : ''}</section>
+      <div class="row" style="margin-top:10px">${open || leadOn(date) ? `<a class="btn gold" href="#signup/${date}">${suOf(date).players[S.prof?.pid] ? 'Change my sign-up' : 'Sign up'}</a>` : ''}
+      ${leadOn(date) ? `<a class="btn ghost" href="#manage/${date}">Sign-ups &amp; payments</a><a class="btn ghost" href="#pairings/${date}">Pairings</a>` : ''}</div>
+      ${pubGroups(date).length && (isRoundDay(r) || r.status === 'final' || leadOn(date)) ? `<div class="row" style="margin-top:10px">${r.status !== 'final' ? `<a class="btn" href="#score/${date}">Score</a>` : ''}<a class="btn ghost" href="#live/${date}">${r.status === 'final' ? 'Results' : 'Leaderboard'}</a>${r.status === 'final' ? `<a class="btn ghost" href="#report/${date}">Round report</a>` : ''}</div>` : ''}</section>
     ${p && p.status === 'published' ? card('Pairings', `<div class="pgroups">${p.groups.map((g,i) => `<div class="pg${g.ids.includes(S.prof?.pid)?' mine':''}"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(nameOf(id))}</div>`).join('')}</div>`).join('')}</div>`) : ''}
     ${card(`Who’s playing · ${L.length}`, L.length ? `<div class="tablewrap"><table><thead><tr><th>Player</th><th>Tee</th><th class="num">Strokes</th></tr></thead><tbody>${L.map(x => `<tr><td class="wrap">${esc(x.name)}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td><td>${x.tee ? `<span class="teechip t-${esc(x.tee.name.toLowerCase())}">${esc(x.tee.name)}</span>` : '—'}</td><td class="num">${x.strokes ?? '—'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted" style="margin:0">No one yet.</p>')}</main>`;
 };
@@ -671,10 +673,10 @@ V.round = date => {
 V.signup = arg => {
   const [date, forPid] = arg.split('/'), r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
   watchRound(date);
-  const pid = (isLead() && forPid) ? forPid : S.prof?.pid, m = S.members[pid], c = courseOf(r);
+  const pid = (leadOn(date) && forPid) ? forPid : S.prof?.pid, m = S.members[pid], c = courseOf(r);
   if (!m) return `<main>${rback(date)}<p class="muted">Member not found.</p></main>`;
   const open = isOpen(r), cur = suOf(date).players[pid];
-  if (!open && !isLead()) return `<main>${rback(date)}<div class="banner">Sign-up closed ${fmtWhen(r.deadlineMs || defaultDeadline(date))}. Ask a leader to add you.</div></main>`;
+  if (!open && !leadOn(date)) return `<main>${rback(date)}<div class="banner">Sign-up closed ${fmtWhen(r.deadlineMs || defaultDeadline(date))}. Ask a leader to add you.</div></main>`;
   const tees = c ? teesFor(c, m.gender||'M') : [];
   const curTee = cur?.tee || (c && myTee(c, m)?.key);
   const g = S.edit.games || cur?.games || Object.fromEntries(GAMES.map(x => [x.k, !(x.members && !hasQuota(m))]));
@@ -715,7 +717,7 @@ function suTotal(){
 
 /* ---- Leaders: sign-ups & payment check-off ---- */
 V.manage = date => {
-  if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
+  if (!leadOn(date)) return `<main><p class="muted">Leaders only.</p></main>`;
   const r = S.rounds[date]; if (!r) return `<main>${back('#schedule','Schedule')}<p class="muted">Round not found.</p></main>`;
   watchRound(date);
   const L = lineup(r), z = L.reduce((a,x) => a + zelleDue(x.games), 0), paid = L.filter(x => x.paid).reduce((a,x) => a + zelleDue(x.games), 0);
@@ -727,12 +729,12 @@ V.manage = date => {
       <td class="wrap">${x.guest ? esc(x.name) : `<a href="#signup/${date}/${esc(x.id)}">${esc(x.name)}</a>`}${x.guest ? `<div class="small muted">guest of ${esc(shortOf(x.host))}</div>` : ''}</td>
       <td class="wrap small">${esc(GAMES.filter(g => x.games[g.k]).map(g => g.k === 'champ' ? 'COD' : g.k === 'ctp' ? 'CTP' : g.n.split(' ')[0]).join(', '))}</td><td class="num">${money(zelleDue(x.games))}${cashDue(x.games) ? '<div class="small muted">+$10 cash</div>' : ''}</td></tr>`).join('')}
     </tbody></table></div>
-    ${isLead() && notIn.length ? `<section class="card"><h2>Add a member</h2><div class="row"><select id="addPid" aria-label="Member">${notIn.map(m => `<option value="${esc(m.pid)}">${esc(shortName(m))}</option>`).join('')}</select><button class="btn" id="addGo" data-date="${date}">Add</button></div><p class="small muted">Opens their sign-up so you can pick tee and games. Works after the deadline.</p></section>` : ''}</main>`;
+    ${leadOn(date) && notIn.length ? `<section class="card"><h2>Add a member</h2><div class="row"><select id="addPid" aria-label="Member">${notIn.map(m => `<option value="${esc(m.pid)}">${esc(shortName(m))}</option>`).join('')}</select><button class="btn" id="addGo" data-date="${date}">Add</button></div><p class="small muted">Opens their sign-up so you can pick tee and games. Works after the deadline.</p></section>` : ''}</main>`;
 };
 
 /* ---- Leaders: pairings ---- */
 V.pairings = date => {
-  if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
+  if (!leadOn(date)) return `<main><p class="muted">Leaders only.</p></main>`;
   const r = S.rounds[date]; if (!r) return `<main>${back('#schedule','Schedule')}<p class="muted">Round not found.</p></main>`;
   watchRound(date);
   const L = lineup(r), times = teeTimes(r);
@@ -849,7 +851,7 @@ V.pmonth = pid => {
 /* ---- Practice round: try scoring with made-up players, nothing real changes ---- */
 const practiceKey = () => todayET() + '-practice-' + Date.now().toString(36);   // a fresh key every time, so an old practice round can never leak in
 function practiceCard(){
-  if (!isLead()) return '';
+  if (!isLeaderRole()) return '';
   const pr = Object.values(S.rounds).find(r => isPractice(r.date) && !isTry(r.date));
   if (pr) return `<section class="card"><h2>Practice round</h2><p class="small">${esc(pr.courseName)} · ${pr.status === 'final' ? 'finalized' : 'in progress'}. Nothing in it counts.</p>
     <div class="row"><a class="btn" href="#score/${pr.date}">Score</a><a class="btn ghost" href="#live/${pr.date}">Leaderboard</a><a class="btn ghost" href="#round/${pr.date}">Round page</a><button class="btn ghost danger" id="pracDel" data-date="${pr.date}">Delete practice round</button></div><div class="small" id="pracMsg" role="status"></div></section>`;
@@ -1197,19 +1199,19 @@ V.score = date => {
   const G = pubGroups(date), LV = liveOf(date), me = S.prof?.pid;
   if (!G.length) return `<main>${rback(date)}<div class="banner">Pairings aren’t published yet. Scoring opens once a leader publishes the groups.</div></main>`;
   let gi = S.edit.scoreG ?? groupOf(date, me);
-  if (gi < 0 && !isLead()) return `<main>${rback(date)}<div class="banner">You’re not in a group for this round. Ask a leader or the Game Coordinator.</div><a class="btn ghost" href="#live/${date}">Leaderboard</a></main>`;
+  if (gi < 0 && !leadOn(date)) return `<main>${rback(date)}<div class="banner">You’re not in a group for this round. Ask a leader or the Game Coordinator.</div><a class="btn ghost" href="#live/${date}">Leaderboard</a></main>`;
   if (gi < 0 || gi >= G.length){ return `<main>${rback(date)}<div class="pagehead"><h1>Which group?</h1></div>
     <div class="pgroups">${G.map((g,i) => `<button class="pg" data-pickg="${i}" style="text-align:left;cursor:pointer"><div class="pgt"><b>${fmtTime(g.time)}</b> · Group ${i+1}</div>${g.ids.map(id => `<div>${esc(shortOf(id))}</div>`).join('')}</button>`).join('')}</div></main>`; }
   const grp = G[gi], who = LV.groups[gi]?.scorer, mine = who === me;
   const RG = roundGames(date), ids = grp.ids.filter(id => RG.by[id]);
   const head = `${rback(date)}${practiceNote(date)}<div class="pagehead"><h1>Group ${gi+1}</h1><a class="btn ghost" href="#live/${date}">Leaderboard</a></div>
     <div class="muted">${esc(r.courseName)} · ${fmtTime(grp.time)} · ${ids.map(id => esc(shortOf(id))).join(', ')}</div>`;
-  if (!mine && !(isLead() && S.edit.scoreAs === gi)){
+  if (!mine && !(leadOn(date) && S.edit.scoreAs === gi)){
     return `<main>${head}<section class="card"><h2>Who’s keeping score in the app?</h2>
       ${who ? `<p><b>${esc(nameOf(who))}</b> is scoring this group in the app.</p>` : '<p class="muted">Nobody yet. Your group picks two scorers at the course: one keeps the paper card, one uses the app.</p>'}
-      <div class="row"><button class="btn" id="claimScore" data-date="${date}" data-g="${gi}">${who ? 'Take over scoring' : 'I’m scoring in the app'}</button>${isLead() && who ? `<button class="btn ghost" id="leadScore" data-g="${gi}">Fix scores as a leader</button>` : ''}</div>
+      <div class="row"><button class="btn" id="claimScore" data-date="${date}" data-g="${gi}">${who ? 'Take over scoring' : 'I’m scoring in the app'}</button>${leadOn(date) && who ? `<button class="btn ghost" id="leadScore" data-g="${gi}">Fix scores as a leader</button>` : ''}</div>
       <p class="small muted">The other scorer keeps the paper card. After 9 and 18 holes you’ll check the app against it.</p></section>
-      ${isLead() && S.edit.scoreG != null ? '<button class="linkbtn" id="otherG">Pick another group</button>' : ''}</main>`;
+      ${leadOn(date) && S.edit.scoreG != null ? '<button class="linkbtn" id="otherG">Pick another group</button>' : ''}</main>`;
   }
   const P = ids.map(id => RG.by[id]), cards = LV.cards;
   const hole = S.edit.hole || Math.min(18, (Math.min(...P.map(p => p.thru)) || 0) + 1);
@@ -1241,7 +1243,7 @@ V.score = date => {
         <p class="small" style="margin-top:-4px"><b>${doneG} of ${allG.length}</b> groups finished.${all ? ' Everyone’s in. The Game Coordinator can do the blind draw and finalize.' : ' Results and payouts are final once every group is in and the Game Coordinator finalizes.'}</p>
         <div class="row"><a class="btn" href="#live/${date}" data-lbtab-go="board">Live leaderboard</a><a class="btn ghost" href="#live/${date}" data-lbtab-go="games">See the games</a></div>
         ${isTry(date) ? `<p class="small">That’s the whole round. On game day you’d hand the paper card to the Game Coordinator. <a href="#try">Back to Try scoring</a></p>` : ''}
-        ${isLead() && !isTry(date) ? `<div class="row" style="margin-top:8px">${all ? `<a class="btn gold" href="#finalize/${date}">Blind draw &amp; finalize</a>` : ''}<button class="btn ghost" id="otherG">Score another group</button></div>` : ''}
+        ${leadOn(date) && !isTry(date) ? `<div class="row" style="margin-top:8px">${all ? `<a class="btn gold" href="#finalize/${date}">Blind draw &amp; finalize</a>` : ''}<button class="btn ghost" id="otherG">Score another group</button></div>` : ''}
       </section>
       <div class="row" style="justify-content:center"><button class="linkbtn" id="fixScore">Found a mistake? Reopen to fix a score</button></div></main>`;
   }
@@ -1262,7 +1264,7 @@ V.score = date => {
           : '<p class="small muted">Save this hole first. Only players in the CTP game who made par or better can win it.</p>'; })()}
       <p class="small muted">Tap only if your player’s ball is closer than the current marker. It replaces the earlier group’s winner.</p>
       ${hole < 18 && P.every(p => p.H[hole-1].g != null) ? `<button class="btn ghost" id="ctpNext" data-h="${hole}">Nobody closer · go to hole ${hole + 1}</button>` : ''}</section>` : ''}
-    ${isLead() ? '<button class="linkbtn" id="otherG">Score another group</button>' : ''}</main>`;
+    ${leadOn(date) ? '<button class="linkbtn" id="otherG">Score another group</button>' : ''}</main>`;
 };
 
 /* ---- Live leaderboard: every game ---- */
@@ -1280,13 +1282,13 @@ V.live = date => {
     <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved. Tap a player for their scorecard.</p>`;
   if (tab === 'games') body = gamesHTML(RG, date);
   if (tab === 'card') body = cardsHTML(RG, date);
-  return `<main>${rback(date)}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && isLead()) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
+  return `<main>${rback(date)}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && leadOn(date)) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
     <div class="muted">${esc(r.courseName)} · ${isTry(date) ? 'Practice round' : fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
     <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>
     ${tab === 'board' ? `<div class="seg" role="group" aria-label="Show"><button data-lbm="all" aria-pressed="${S.edit.lbMode !== 'match'}">Everyone</button><button data-lbm="match" aria-pressed="${S.edit.lbMode === 'match'}">My match</button></div>` : ''}${body}
-    ${isLead() && !final && isPractice(date) && !isTry(date) ? `<button class="btn ghost" id="pracFill" data-date="${date}" style="margin-top:12px">Practice: fill every unplayed hole with made-up scores</button>` : ''}
-    ${isLead() && !final && !isTry(date) ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
-    ${final ? `<div class="row" style="margin-top:12px"><a class="btn ghost" href="#report/${date}">Round report (PDF)</a>${isLead() ? `<button class="btn ghost" id="unfinal" data-date="${date}">Reopen for corrections</button>` : ''}</div>` : ''}</main>`;
+    ${leadOn(date) && !final && isPractice(date) && !isTry(date) ? `<button class="btn ghost" id="pracFill" data-date="${date}" style="margin-top:12px">Practice: fill every unplayed hole with made-up scores</button>` : ''}
+    ${leadOn(date) && !final && !isTry(date) ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
+    ${final ? `<div class="row" style="margin-top:12px"><a class="btn ghost" href="#report/${date}">Round report (PDF)</a>${leadOn(date) ? `<button class="btn ghost" id="unfinal" data-date="${date}">Reopen for corrections</button>` : ''}</div>` : ''}</main>`;
 };
 function gamesHTML(RG, date){
   const g = RG.games, nm = id => esc(shortOf(id)), sec = (t, sub, b) => `<section class="card"><h2>${t}</h2><div class="small muted" style="margin-top:-6px">${sub}</div>${b}</section>`;
@@ -1320,7 +1322,7 @@ function cardsHTML(RG, date){
 
 /* ---- Finalize (leaders and the Game Coordinator) ---- */
 V.finalize = date => {
-  if (!isLead()) return `<main><p class="muted">Leaders only.</p></main>`;
+  if (!leadOn(date)) return `<main><p class="muted">Leaders only.</p></main>`;
   const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
   watchLive(date);
   const RG = roundGames(date), g = RG.games, bl = g.blind, LV = liveOf(date);
@@ -1487,7 +1489,7 @@ function watchSide(id){
   sideW[id] = onSnapshot(collection(fs, `side/${id}/players`), s => { S.sideP[id] = {}; s.docs.forEach(d => S.sideP[id][d.id] = { id:d.id, ...d.data() }); render(); }, () => {});
 }
 const sideList = () => Object.values(S.side).filter(r => r && r.date).sort((a,b) => b.date.localeCompare(a.date) || String(b.time||'').localeCompare(String(a.time||'')));
-const sideCan = r => isLead() || (r && r.byPid === S.prof?.pid);
+const sideCan = r => isLeaderRole() || (r && r.byPid === S.prof?.pid);
 const sideName = (id, sid) => { const p = S.sideP[sid]?.[id]; return p?.guest ? `${p.first} ${(p.last||'')[0]||''}. (G)` : shortOf(id); };
 const sideCourse = r => S.courses[r.courseKey];
 // Everyone in a side round, with tee, pars and the strokes they get (set per player; starts from the handicap when the round is net)
