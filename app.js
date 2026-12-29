@@ -2075,7 +2075,7 @@ function grabTees(){
 const blurRender = () => { document.activeElement?.blur?.(); render(); };
 
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button, .teepick'); if (!b) return;
+  const b = e.target.closest('button'); if (!b) return;   // buttons only: a tap in the sign-up tee list must not redraw the form
   if (b.classList.contains('teepick')){ S.edit.tee = b.dataset.tee; render(); return; }
   if (b.classList.contains('copy')){ try{ await navigator.clipboard.writeText(b.dataset.copy); say('copyMsg', `Copied ${b.dataset.copy}`); }catch(_){ say('copyMsg', b.dataset.copy); } return; }
   switch (b.id){
