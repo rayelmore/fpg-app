@@ -551,7 +551,7 @@ function spotsLine(r, light){
   const cap = capOf(r), n = countIn(r.date), left = cap - n, w = waitList(r.date).length, pct = Math.min(100, Math.round(n / cap * 100));
   const col = light ? 'rgba(255,255,255,.9)' : 'var(--muted)', track = light ? 'rgba(255,255,255,.25)' : '#e3e6dd', fill = left > 0 ? (light ? '#C9A84C' : 'var(--green)') : '#b3261e';
   return `<div class="spots" style="margin-top:10px"><div style="height:8px;border-radius:4px;background:${track};overflow:hidden"><div style="height:100%;width:${pct}%;background:${fill}"></div></div>
-    <div class="small" style="margin-top:4px;color:${col}">${left > 0 ? `<b>${left} of ${cap} spot${cap === 1 ? '' : 's'} open</b> · ${n} signed up` : `<b>Full</b> · all ${cap} spots taken`}${w ? ` · ${w} on the waiting list` : ''}</div></div>`;
+    <div class="small" style="margin-top:4px;color:${col}">${left > 0 ? `<b>${left} spot${left === 1 ? '' : 's'} open</b>` : '<b>Full</b>'}${w ? ` · ${w} on the waiting list` : ''}</div></div>`;
 }
 const nameOf = id => { const m = S.members[id]; if (m) return callName(m) === m.first ? shortName(m) : `${m.first} ‘${m.nick}’ ${m.last}`; const g = Object.values(S.su).map(x => x.guests[id]).find(Boolean); return g ? `${g.first} ${g.last} (guest)` : id; };
 const shortOf = id => { const m = S.members[id]; if (m) return m.nick || `${m.first} ${(m.last||'')[0]||''}.`; const g = Object.values(S.su).map(x => x.guests[id]).find(Boolean); return g ? `${g.first} ${(g.last||'')[0]||''}. (G)` : id; };
