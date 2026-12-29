@@ -518,8 +518,9 @@ const isPractice = d => String(d || '').includes('-practice');
 const fmtDay = (date, o = { weekday:'short', month:'short', day:'numeric' }) => new Date(String(date).slice(0,10) + 'T12:00:00').toLocaleDateString('en-US', o);
 const fmtWhen = ms => new Date(ms).toLocaleString('en-US', { timeZone:TZ, weekday:'short', hour:'numeric', minute:'2-digit' }).replace(':00','');
 const fmtTime = t => { if (!t) return ''; const [h,m] = t.split(':').map(Number); return `${(h % 12) || 12}:${String(m).padStart(2,'0')} ${h < 12 ? 'AM' : 'PM'}`; };
-const teeTimes = r => { const out = []; if (!r?.firstTee) return out; let [h,m] = r.firstTee.split(':').map(Number);
-  for (let i = 0; i < (r.groups || 6); i++){ out.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`); m += (r.interval || 8); h += Math.floor(m/60); m %= 60; } return out; };
+const addMin = (t, n) => { let [h,m] = (t || '09:00').split(':').map(Number); m += n; h += Math.floor(m/60); m %= 60; return `${String(h % 24).padStart(2,'0')}:${String(m).padStart(2,'0')}`; };
+const teeTimes = (r, cnt) => { const out = []; if (!r?.firstTee) return out; let [h,m] = r.firstTee.split(':').map(Number);
+  for (let i = 0; i < (cnt || r.groups || 6); i++){ out.push(`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`); m += (r.interval || 8); h += Math.floor(m/60); m %= 60; } return out; };
 const roundsSorted = () => Object.values(S.rounds).filter(r => !isPractice(r.date)).sort((a,b) => a.date.localeCompare(b.date));
 // done = finalized here, or its results were imported from the old app (those have no `final` flag; a reopened round does)
 const roundDone = r => r.status === 'final' || (!!S.hist[r.date] && !S.hist[r.date].final);
@@ -825,7 +826,7 @@ V.pairings = date => {
   const P = S.edit.pair && S.edit.pairDate === date ? S.edit.pair : (saved ? clean(saved) : { status:'draft', groups: times.map(t => ({ time:t, ids:[] })) });
   S.edit.pair = P; S.edit.pairDate = date;
   const placed = new Set(P.groups.flatMap(g => g.ids)), unplaced = L.filter(x => !placed.has(x.id));
-  const sel = (id, gi) => `<select class="pmove" data-id="${esc(id)}" aria-label="Group for ${esc(nameOf(id))}"><option value="-1">—</option>${P.groups.map((g,i) => `<option value="${i}"${i===gi?' selected':''}>${fmtTime(g.time)}</option>`).join('')}</select>`;
+  const sel = (id, gi) => `<select class="pmove" data-id="${esc(id)}" aria-label="Group for ${esc(nameOf(id))}"><option value="-1">—</option>${P.groups.map((g,i) => `<option value="${i}"${i===gi?' selected':''}>G${i+1} · ${fmtTime(g.time)}</option>`).join('')}</select>`;
   return `<main>${rback(date)}<div class="pagehead"><h1>Pairings</h1><span class="pill ${saved?.status==='published'?'good':'neutral'}">${saved?.status==='published'?'Published':'Draft'}</span></div>
     <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players · ${P.groups.length} tee times</div>
     <div class="row"><button class="btn ghost" id="pAuto">Auto-pair</button><button class="btn ghost" id="pClear">Clear</button><button class="btn ghost" id="pAddTime">Add tee time</button></div>
@@ -1022,7 +1023,9 @@ document.addEventListener('click', async e => {
       try{ const { pid, tee, teeRole, games } = w; const v = { pid, tee:tee||'', teeRole:teeRole||'default', games:games||{}, at:now(), by:shortName(S.me)||'' };
         await setDoc(doc(fs, `signups/${d}/players/${pid}`), v, { merge:true }); await deleteDoc(doc(fs, `signups/${d}/wait/${pid}`)); logChange(`signups/${d}/players/${pid}`, null, v); toast(`${shortName(S.members[pid])} is in. Let them know!`); }
       catch(err){ alert(noWrite); } return; }
-    case 'pClear': P.groups.forEach(g => g.ids = []); render(); return;
+    case 'pClear': { const r = S.rounds[S.edit.pairDate];   // back to the round's own tee times, all empty
+      P.groups = teeTimes(r).map(t => ({ time:t, ids:[] })); render();
+      say('pMsg', S.pair[S.edit.pairDate] ? 'Cleared here. Tap Save draft (or Republish) to clear it for everyone.' : 'Cleared.'); return; }
     case 'pAddTime': { const last = P.groups[P.groups.length-1]?.time || S.rounds[S.edit.pairDate].firstTee; let [h,m] = last.split(':').map(Number); m += S.rounds[S.edit.pairDate].interval || 8; h += Math.floor(m/60); m %= 60;
       P.groups.push({ time:`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`, ids:[] }); render(); return; }
     case 'pAuto': { const L = lineup(S.rounds[S.edit.pairDate]);
@@ -1030,8 +1033,9 @@ document.addEventListener('click', async e => {
       const units = []; L.filter(x => !x.guest).forEach(x => units.push([x.id, ...L.filter(g => g.guest && g.host === x.id).map(g => g.id)]));
       L.filter(g => g.guest && !L.some(x => x.id === g.host)).forEach(g => units.push([g.id]));
       units.sort(() => Math.random() - .5);
-      const n = Math.max(1, Math.ceil(L.length / 4)); while (P.groups.length < n) P.groups.push({ time:P.groups[P.groups.length-1]?.time || '09:00', ids:[] });
-      P.groups.forEach(g => g.ids = []);
+      // one group per 4 players, timed from the first tee at the round's interval (never repeating a time)
+      const r = S.rounds[S.edit.pairDate], n = Math.max(1, Math.ceil(L.length / 4));
+      P.groups = teeTimes(r, n).map(t => ({ time:t, ids:[] }));
       units.sort((a,b) => b.length - a.length).forEach(u => { const g = P.groups.slice(0, n).sort((a,b) => a.ids.length - b.ids.length).find(x => x.ids.length + u.length <= 4) || P.groups.slice(0,n).sort((a,b) => a.ids.length - b.ids.length)[0]; g.ids.push(...u); });
       render(); return; }
     case 'pSave': case 'pPub': case 'pUnpub': {
