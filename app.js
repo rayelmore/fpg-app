@@ -619,7 +619,7 @@ function nextCard(r){
        <div class="small">${z ? `Zelle ${money(z)} to floridaplayersgroup@gmail.com by ${fmtWhen(r.payByMs || defaultPayBy(r.date))}` : 'No Zelle games'}${cash ? ` · ${money(cash)} cash for the Birdie Pot` : ''}${mine.paid ? ' · <b>Paid ✓</b>' : ''}</div></div>`
     : open ? `<div class="instat">Sign up by <b>${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}</b>${t ? ` · your tee: <span class="teechip t-${esc(t.name.toLowerCase())}">${esc(t.name)}</span> ${n ?? '—'} strokes` : ''}</div>`
     : `<div class="instat">Sign-up closed ${fmtWhen(r.deadlineMs || defaultDeadline(r.date))}. Ask a leader to add you.</div>`;
-  return `<section class="card next"><div class="kicker">Next round</div>
+  return `<section class="card next"><div class="kicker">Next round${r.champIds?.length ? ' · 🏆 Championship' : ''}</div>
     <div class="body"><div class="datebox"><b>${fmtDay(r.date,{day:'numeric'})}</b><span>${fmtDay(r.date,{month:'short'}).toUpperCase()}</span></div>
     <div><div class="course">${esc(r.courseName || c?.name || '')}</div><div class="meta">${fmtDay(r.date,{weekday:'long'})} · ${fmtTime(r.firstTee)}${r.greenFee ? ` · Green fee ${money(+r.greenFee)}` : ''}</div>
     <div class="meta small">${days === 0 ? 'Today' : days === 1 ? 'Tomorrow' : `${days} days away`}</div></div></div>
@@ -823,6 +823,9 @@ V.roundedit = date => {
         <label>Max players<input type="number" name="maxPlayers" value="${esc(r.maxPlayers || '')}" min="1" max="80" placeholder="${(r.groups || 6) * 4} (4 per tee time)"></label></div>
       <p class="small muted" style="margin-top:-4px">Leave Max players blank to use 4 per tee time. Guests take a spot too. When the round is full, new sign-ups go on a waiting list.</p>
       <label>Notes for members<textarea name="notes">${esc(r.notes)}</textarea></label>
+      ${(() => { const yr = r.date ? +r.date.slice(0,4) - 1 : null, fin = r.champIds?.length ? r.champIds : yr ? champYearFinalists(yr) : [];
+        return `<label style="display:flex;gap:8px;align-items:center;font-weight:600"><input type="checkbox" name="champ"${r.champIds?.length ? ' checked' : ''} style="width:20px;height:20px"> 🏆 Player of the Year championship</label>
+        <p class="small muted" style="margin-top:-4px">Adds a Championship tab to this round’s leaderboard ranking the ${yr || 'previous year’s'} Players of the Month by Stableford points. Everyone else plays as usual.${fin.length ? ` Finalists: ${fin.map(id => esc(shortOf(id))).join(', ')}.` : ''}</p>`; })()}
       <p class="small muted">Sign-up closes the Thursday before at 12:00 PM and Zelle is due Friday at 3:00 PM (Eastern), set automatically from the date.</p>
       <div class="row"><button class="btn" type="submit">${isNew ? 'Add round' : 'Save'}</button>${!isNew && isAdmin() ? `<button type="button" class="btn ghost danger" id="rDel" data-date="${esc(date)}">Delete round</button>` : ''}<span class="small" id="rMsg" role="status"></span></div>
     </form></section>
@@ -1049,7 +1052,9 @@ document.addEventListener('submit', async e => {
     const date = f.dataset.date || F.date; if (!date){ say('rMsg','Pick a date.'); return; }
     if (!f.dataset.date && S.rounds[date]){ say('rMsg','There’s already a round that day.'); return; }
     const c = S.courses[F.courseKey];
-    const v = { date, courseKey:F.courseKey, courseName:c?.name||'', firstTee:F.firstTee, groups:+F.groups||6, interval:+F.interval||8, maxPlayers:num(F.maxPlayers) || null, greenFee:num(F.greenFee), notes:F.notes.trim(), deadlineMs:defaultDeadline(date), payByMs:defaultPayBy(date), status:S.rounds[date]?.status || 'open' };
+    const v = { date, courseKey:F.courseKey, courseName:c?.name||'', firstTee:F.firstTee, groups:+F.groups||6, interval:+F.interval||8, maxPlayers:num(F.maxPlayers) || null, greenFee:num(F.greenFee), notes:F.notes.trim(),
+      champIds:F.champ ? (S.rounds[date]?.champIds?.length ? S.rounds[date].champIds : champYearFinalists(+date.slice(0,4) - 1)) : null, champYear:F.champ ? (S.rounds[date]?.champYear || +date.slice(0,4) - 1) : null, deadlineMs:defaultDeadline(date), payByMs:defaultPayBy(date), status:S.rounds[date]?.status || 'open' };
+    if (F.champ && !v.champIds?.length){ say('rMsg', `No ${+date.slice(0,4) - 1} Players of the Month are in the app yet, so there are no finalists to add.`); return; }
     try{ await save('rounds/'+date, v); location.hash = '#round/'+date; }catch(err){ say('rMsg', noWrite); }
   }
 });
@@ -1342,13 +1347,78 @@ V.score = date => {
 };
 
 /* ---- Live leaderboard: every game ---- */
+/* ---- Player of the Year championship: a contest inside a normal round. The finalists (that year's Players of the Month)
+   are saved on the round, ranked by Stableford points, ties broken the same way as Champion of the Day. Read-only. ---- */
+const champYearFinalists = yr => S.potm && +S.potm.year === yr ? [...new Set((S.potm.winners || []).map(w => w.pid).filter(Boolean))] : [];
+function champHTML(RG, r){
+  const ids = r.champIds || [], byHcp = p => [...p.H].filter(x => x.p != null).sort((a,b) => a.hcp - b.hcp).map(x => x.p);
+  const cmp = (a,b) => { if (b.pts !== a.pts) return b.pts - a.pts; const A = byHcp(a), B = byHcp(b); for (let i = 0; i < 18; i++){ if ((B[i]||0) !== (A[i]||0)) return (B[i]||0) - (A[i]||0); } return (b.thru||0) - (a.thru||0); };
+  const inR = RG.P.filter(p => ids.includes(p.id)).sort(cmp), out = ids.filter(id => !inR.some(p => p.id === id));
+  const done = inR.length > 0 && (r.status === 'final' || inR.every(p => p.done)), top = inR[0];
+  const tied = top && inR.filter(p => p.pts === top.pts).length > 1;
+  const banner = done && top ? `<div class="card" style="background:linear-gradient(135deg,#0f3d22,#1A6B3A);color:#fff;border:2px solid #C9A84C;text-align:center">
+      <div style="font:400 15px var(--display);letter-spacing:1px;color:#C9A84C">${esc(r.champYear || '')} FPG PLAYER OF THE YEAR</div><div style="font-size:34px;margin:4px 0">🏆</div>
+      <div style="font:400 30px/1.1 var(--display)">${esc(nameOf(top.id))}</div><div class="small" style="opacity:.9;margin-top:4px">${top.pts} points${tied ? ' · tie broken by the hardest holes' : ''}</div></div>` : '';
+  return `${banner}<section class="card"><h2>Championship standings</h2><div class="small muted" style="margin-top:-6px">${esc(r.champYear ? r.champYear + ' ' : '')}Players of the Month · most Stableford points wins · ties broken like Champion of the Day</div>
+    <div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Finalist</th><th class="num">Thru</th><th class="num">Pts</th></tr></thead><tbody>
+    ${inR.map((p,i) => `<tr data-sco="${esc(p.id)}" data-scod="${r.date}" tabindex="0" style="cursor:pointer"${i === 0 && done ? ' class="sel"' : ''}><td>${i === 0 && done ? '🏆' : i+1}</td><td class="wrap">${esc(shortOf(p.id))}${p.final ? ' ✓' : ''}<div class="small muted">G${p.group+1} · ${p.strokes ?? 0} str</div></td><td class="num">${p.thru === 18 ? 'F' : p.thru || '—'}</td><td class="num"><b>${p.pts}</b></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No finalists have teed off yet.</td></tr>'}</tbody></table></div>
+    ${out.length ? `<p class="small muted">Not in this round: ${out.map(id => esc(shortOf(id))).join(', ')}</p>` : ''}
+    <p class="small muted" style="margin-bottom:0">Everyone else plays the usual games. This tab just ranks the finalists. Tap a finalist for their card.</p></section>`;
+}
+
+/* ---- WhatsApp recap: the round's winners, payouts and what's next, with a little Sting Ray sass ---- */
+function recapText(date, extra){
+  const r = S.rounds[date], RG = roundGames(date), g = RG.games, P = RG.P;
+  const nn = id => { const m = S.members[id]; if (m) return callName(m); const p = P.find(x => x.id === id); return p?.name ? String(p.name).replace(/ \(guest\)$/, '') : shortOf(id); };
+  let seed = [...date].reduce((a, ch) => a * 31 + ch.charCodeAt(0) >>> 0, 7);
+  const pick = arr => arr[(seed = (seed * 1103515245 + 12345) >>> 0) % arr.length];
+  const day = fmtDay(date, { weekday:'long', month:'long', day:'numeric' }), L = [];
+  L.push(`⛳ *FPG Recap · ${r.courseName}*`, `_${day}_`, '');
+  L.push(pick([`${P.length} brave souls teed it up. Here’s who went home happy and who went home quiet. 😏`, `${P.length} players, 18 holes, and more excuses than birdies. Here’s how it shook out:`, `The scores are in, the egos are bruised, and the Zelle notifications are about to go off. ${P.length} played:`, `${P.length} of us showed up. Some of us showed off. Here’s the damage:`]), '');
+  const c = g.champ;
+  if (c.winners?.length) L.push(`🏆 *Champion of the Day:* ${c.winners.map(nn).join(' & ')} with ${c.sorted[0]?.pts} points${c.tiedPts ? ' (won the tiebreak on the hardest holes, ice cold 🥶)' : ''} · ${money(c.pot / c.winners.length)}${c.winners.length > 1 ? ' each' : ''}`,
+    `   ${pick(['Somebody check that scorecard twice. 👀', 'Drinks are on them. We don’t make the rules. Okay, we do.', 'Frame it. It may not happen again. 😂', 'Bow down, peasants. 👑'])}`, '');
+  const q = g.quota;
+  if (q.places?.length){ L.push('📈 *Quota*'); q.places.forEach(pl => L.push(`   ${pl.place}. ${pl.ids.map(nn).join(', ')} (${pl.diff > 0 ? '+' : ''}${pl.diff}) · ${money(pl.each)}${pl.ids.length > 1 ? ' each' : ''}`)); L.push(''); }
+  const k = g.skins, sk = Object.entries(k.wins || {});
+  if (sk.length){ L.push(`💰 *Skins* (${money(k.per)} each)`); sk.sort((a,b) => b[1] - a[1]).forEach(([id,u]) => { const hs = k.holes.filter(x => x.win === id).map(x => x.h); L.push(`   ${nn(id)} · ${u} skin${u > 1 ? 's' : ''} (hole${hs.length > 1 ? 's' : ''} ${hs.join(', ')}) · ${money(k.per * u)}`); });
+    if (sk.length === 1) L.push(`   ${pick(['Greedy. We love to see it. 🐷', 'One player, all the skins. The rest of us just walked.'])}`); L.push(''); }
+  else if (k.n) L.push(`💰 *Skins:* Nobody. Not one. The skins pot is still laughing at us. 🤡`, '');
+  const ct = g.ctp, cw = Object.entries(ct.W || {}).filter(([, v]) => v?.id);
+  if (cw.length){ L.push(`🎯 *Closest to the Pin*`); cw.forEach(([h, v]) => L.push(`   Hole ${h}: ${nn(v.id)} · ${money(ct.each)}`)); L.push(''); }
+  else if (ct.n) L.push(`🎯 *Closest to the Pin:* Nobody hit it close enough to brag about. Shocking. 🙄`, '');
+  const bd = g.birdie;
+  if (bd.list?.length){ L.push(`🐦 *Birdie Pot* (${money(bd.each)} a bird)`); const by = {}; bd.list.forEach(b => (by[b.id] = by[b.id] || []).push(b)); Object.entries(by).forEach(([id, bs]) => L.push(`   ${nn(id)} · ${bs.map(b => `#${b.h}${b.g - b.par <= -2 ? ' (EAGLE! 🦅)' : ''}`).join(', ')} · ${money(bd.each * bs.length)}`)); L.push(''); }
+  const bl = g.blind, bw = (bl.draws || []).filter(d => bl.W?.[d.k]);
+  if (bw.length){ L.push(`🎲 *Blind Draw*`); bw.forEach(d => L.push(`   ${nn(bl.W[d.k])} · ${money(d.amt)}${/squirrel/i.test(d.label) ? ' (the Blind Squirrel found a nut 🐿️)' : ''}`)); L.push(''); }
+  const mem = P.filter(p => !p.guest && p.diff != null).sort((a,b) => b.diff - a.diff);
+  if (mem.length > 2){ const hot = mem[0]; L.push(`🔥 *Hot hand:* ${nn(hot.id)} went ${hot.diff > 0 ? '+' : ''}${hot.diff} on quota. ${pick(['Handicap committee has been notified. 🚨', 'Sandbagger? We’re just asking questions. 🤔', 'Somebody’s been practicing. Or lying. 🤷🏾‍♂️'])}`, ''); }
+  const nx = roundsSorted().filter(x => x.date > date && !isPractice(x.date) && !x.cancelled)[0];
+  if (nx) L.push(`📅 *Next up:* ${fmtDay(nx.date, { weekday:'long', month:'short', day:'numeric' })} at ${nx.courseName}, first tee ${fmtTime(nx.firstTee)}.${nx.champIds?.length ? ' 🏆 It’s the Championship!' : ''} Sign up in the app by ${fmtWhen(nx.deadlineMs || defaultDeadline(nx.date))}.`, `   ${pick(['Redemption awaits. Bring your A game, or at least your wallet. 💸', 'Come get your money back. Or donate more. Either way. 😂', 'Fresh week, fresh excuses.'])}`, '');
+  if (String(extra || '').trim()) L.push(`📣 ${String(extra).trim()}`, '');
+  L.push('Payouts go out by Zelle. Holler at me if something looks off.', '', 'Good Golf, Good Friends, Good Times', 'Sting Ray 🐟');
+  return L.join('\n');
+}
+function recapCard(date){
+  if (!leadOn(date) || isPractice(date)) return '';
+  const extra = S.edit.recapX?.[date] || '';
+  return `<section class="card noprint"><h2>WhatsApp recap</h2><p class="small muted" style="margin-top:-6px">Winners, payouts and the next round, with some attitude. Add any news, then copy it into the group chat.</p>
+    <label class="form" style="display:grid;gap:4px;font-weight:600;font-size:14px">Announcements (optional)<textarea id="recapX" data-date="${date}" rows="2" placeholder="Dues are open: Zelle $50 to floridaplayersgroup@gmail.com by Jan 31">${esc(extra)}</textarea></label>
+    <pre id="recapTxt" style="white-space:pre-wrap;font:14px/1.45 var(--body, Inter, sans-serif);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0;max-height:320px;overflow:auto">${esc(recapText(date, extra))}</pre>
+    <div class="row"><button class="btn gold" id="recapCopy" data-date="${date}">Copy for WhatsApp</button>${navigator.share ? `<button class="btn ghost" id="recapShare" data-date="${date}">Share…</button>` : ''}<span class="small" id="recapMsg" role="status"></span></div></section>`;
+}
+document.addEventListener('input', e => { if (e.target.id !== 'recapX') return; const d = e.target.dataset.date; S.edit.recapX = { ...(S.edit.recapX || {}), [d]:e.target.value }; const t = document.getElementById('recapTxt'); if (t) t.textContent = recapText(d, e.target.value); });
+document.addEventListener('click', async e => { const b = e.target.closest('#recapCopy,#recapShare'); if (!b) return; const d = b.dataset.date, txt = recapText(d, S.edit.recapX?.[d] || '');
+  if (b.id === 'recapShare'){ try{ await navigator.share({ text:txt }); }catch(_){} return; }
+  try{ await navigator.clipboard.writeText(txt); say('recapMsg', 'Copied. Paste it in the FPG WhatsApp.'); }catch(_){ const t = document.getElementById('recapTxt'); const rg = document.createRange(); rg.selectNodeContents(t); const s = getSelection(); s.removeAllRanges(); s.addRange(rg); say('recapMsg', 'Selected. Tap Copy.'); } });
+
 V.live = date => {
   if (isTry(date) && !ensureTry()) return tryGone();
   const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
   watchLive(date);
   const RG = roundGames(date), g = RG.games, me = S.prof?.pid, final = r.status === 'final';
   const P = [...RG.P].sort((a,b) => b.pts - a.pts || b.thru - a.thru);
-  const tab = S.edit.lbTab || 'board', T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-lbtab="${k}">${n}</button>`;
+  const tab = S.edit.lbTab || (r.champIds?.length ? 'champ' : 'board'), T = (k, n) => `<button class="tabbtn${tab === k ? ' on' : ''}" data-lbtab="${k}">${n}</button>`;
   let body = '';
   if (tab === 'board' && S.edit.lbMode === 'match') body = matchHTML(date, RG.P.map(p => ({ id:p.id, name:shortOf(p.id), tee:p.tee, H:p.H.map(x => ({ par:x.par, g:x.g })) })));
   else if (tab === 'board') body = `<div class="tablewrap"><table class="compact"><thead><tr><th>#</th><th>Player</th><th class="num">Thru</th><th class="num">Pts</th><th class="num">+/− Q</th></tr></thead><tbody>
@@ -1356,9 +1426,10 @@ V.live = date => {
     <p class="small muted">+/− Q is points against quota so far. ✓ = card checked and saved. Tap a player for their scorecard.</p>`;
   if (tab === 'games') body = gamesHTML(RG, date);
   if (tab === 'card') body = cardsHTML(RG, date);
+  if (tab === 'champ') body = r.champIds?.length ? champHTML(RG, r) : '';
   return `<main>${rback(date)}${practiceNote(date)}<div class="pagehead"><h1>${final ? 'Results' : 'Leaderboard'}</h1>${!final && groupOf(date, me) >= 0 || (!final && leadOn(date)) ? `<a class="btn" href="#score/${date}">Score</a>` : ''}</div>
     <div class="muted">${esc(r.courseName)} · ${isTry(date) ? 'Practice round' : fmtDay(date,{weekday:'long',month:'short',day:'numeric'})}${final ? ' · Final' : ''}</div>
-    <div class="tabs2">${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>
+    <div class="tabs2">${r.champIds?.length ? T('champ','🏆 Championship') : ''}${T('board','Leaderboard')}${T('games','Games')}${T('card','Scorecards')}</div>
     ${tab === 'board' ? `<div class="seg" role="group" aria-label="Show"><button data-lbm="all" aria-pressed="${S.edit.lbMode !== 'match'}">Everyone</button><button data-lbm="match" aria-pressed="${S.edit.lbMode === 'match'}">My match</button></div>` : ''}${body}
     ${leadOn(date) && !final && isPractice(date) && !isTry(date) ? `<button class="btn ghost" id="pracFill" data-date="${date}" style="margin-top:12px">Practice: fill every unplayed hole with made-up scores</button>` : ''}
     ${leadOn(date) && !final && !isTry(date) ? `<a class="btn gold" href="#finalize/${date}" style="margin-top:12px">Blind draw &amp; finalize</a>` : ''}
@@ -1550,7 +1621,7 @@ V.report = date => {
   const r = S.rounds[date]; if (!r) return `<main>${back()}<p class="muted">Round not found.</p></main>`;
   watchLive(date);
   const RG = roundGames(date), P = [...RG.P].sort((a,b) => b.pts - a.pts);
-  return `<main class="report">${back('#live/'+date,'Results')}<div class="row noprint"><button class="btn" id="printRep">Save as PDF / Print</button></div>
+  return `<main class="report">${back('#live/'+date,'Results')}${recapCard(date)}<div class="row noprint"><button class="btn" id="printRep">Save as PDF / Print</button></div>
     ${practiceNote(date)}<div class="rephead"><img src="fpg-logo.jpg" alt="" width="64" height="64"><div><h1>Florida Players Group · Round Report</h1><div>${esc(r.courseName)} · ${fmtDay(date,{weekday:'long',month:'long',day:'numeric',year:'numeric'})}</div><div class="small muted">${MOTTO}${r.finalBy ? ` · finalized by ${esc(r.finalBy)}` : ''}</div></div></div>
     <h2>Results</h2><table class="compact"><thead><tr><th>#</th><th>Player</th><th>Tee</th><th class="num">Gross</th><th class="num">Pts</th><th class="num">Quota</th><th class="num">+/−</th></tr></thead><tbody>
     ${P.map((p,i) => `<tr><td>${i+1}</td><td>${esc(nameOf(p.id))}</td><td>${p.tee ? esc(p.tee.name) : ''}</td><td class="num">${p.gross}</td><td class="num">${p.pts}</td><td class="num">${p.quota ?? '—'}</td><td class="num">${p.diff == null ? '' : (p.diff>0?'+':'') + p.diff}</td></tr>`).join('')}</tbody></table>
