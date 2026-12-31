@@ -5,6 +5,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, clearIndexedDbPersistence, terminate, collection, doc, onSnapshot, setDoc, deleteDoc, getDoc, getDocs, getDocFromCache, addDoc, query, orderBy, limit, writeBatch, increment } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, createUserWithEmailAndPassword, sendEmailVerification } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { autoPair, checkPairs, cleanRules, matchRules } from './pairing.js?v=202612311100';
 
 const firebaseConfig = {
   apiKey: "AIzaSyCLKQBlBdBC9Y5jdWOVR8uHsNvYn5KirJ0",
@@ -225,7 +226,9 @@ function watchLeaderData(){
   const want = isLead();
   if (want && leaderUnsubs.length) return;
   leaderUnsubs.forEach(u => u()); leaderUnsubs = [];
-  if (!want){ S.priv = S.prof ? { [S.prof.pid]: S.priv[S.prof.pid] } : {}; S.users = {}; return; }
+  if (!want){ S.priv = S.prof ? { [S.prof.pid]: S.priv[S.prof.pid] } : {}; S.users = {}; S.pairRules = undefined; return; }
+  // pairing rules: only leaders' screens load them. undefined = still loading, null = none saved yet
+  leaderUnsubs.push(onSnapshot(doc(fs, 'settings/pairing'), s => { S.pairRules = s.exists() ? s.data() : null; S.pairRulesErr = false; render(); }, () => { S.pairRulesErr = true; render(); }));
   leaderUnsubs.push(onSnapshot(collection(fs, 'private'), s => { S.priv = {}; s.docs.forEach(d => S.priv[d.id] = d.data()); render(); }, () => {}));
   leaderUnsubs.push(onSnapshot(collection(fs, 'users'), s => { S.users = {}; s.docs.forEach(d => S.users[d.id] = { uid:d.id, ...d.data() }); render(); }, () => {}));
 }
@@ -869,20 +872,79 @@ V.manage = date => {
     ${leadOn(date) && notIn.length ? `<section class="card"><h2>Add a member</h2><div class="row"><select id="addPid" aria-label="Member">${notIn.map(m => `<option value="${esc(m.pid)}">${esc(shortName(m))}</option>`).join('')}</select><button class="btn" id="addGo" data-date="${date}">Add</button></div><p class="small muted">Opens their sign-up so you can pick tee and games. Works after the deadline.</p></section>` : ''}</main>`;
 };
 
+/* ---- Leaders: pairing rules (settings/pairing). The admin edits them; leaders and the Game Coordinator see them. ---- */
+const pairRules = () => cleanRules(S.pairRules, id => !!S.members[id]);
+function rulesCard(){
+  const D = isAdmin() ? S.edit.prules : null, R = D || pairRules(), nm = id => esc(nameOf(id));
+  const msg = `<div class="small" id="prMsg" role="status" style="margin-top:8px">${esc(S.notes.pr || '')}</div>`;
+  const head = `<div class="row" style="justify-content:space-between"><h2 style="margin:0">Pairing rules</h2>${isAdmin() && !D && S.pairRules !== undefined ? '<button class="btn ghost" id="prEdit" style="padding:8px 14px">Edit</button>' : ''}</div>
+    <p class="small muted" style="margin:6px 0 0">Auto-pair follows these every time. Guests stay with the member who brought them. Everyone else is random.</p>`;
+  const sub = t => `<h3 class="small" style="margin:14px 0 4px">${t}</h3>`;
+  if (!D){
+    if (S.pairRules === undefined) return `<section class="card">${head}<p class="small muted">${S.pairRulesErr ? 'Couldn’t load the rules. Check your connection and reopen the app.' : 'Loading…'}</p></section>`;
+    return `<section class="card">${head}
+      ${sub('Keep together')}${R.sets.map(s => `<div style="padding:6px 0;border-bottom:1px solid var(--line)">${s.ids.map(nm).join(' · ')}</div>`).join('') || '<p class="small muted" style="margin:0">No sets yet.</p>'}
+      ${sub('Always in the first group')}${R.first.map(id => `<div style="padding:6px 0">${nm(id)}</div>`).join('') || '<p class="small muted" style="margin:0">Nobody yet.</p>'}${msg}</section>`;
+  }
+  const inSet = new Set(D.sets.flatMap(s => s.ids)), act = sortedMembers().filter(m => m.active !== false);
+  const chip = (id, attr) => `<span class="pill neutral" style="display:inline-flex;align-items:center;gap:2px;padding:3px 4px 3px 11px;font-size:14px;color:var(--ink);border-color:var(--line)">${nm(id)}<button class="xbtn" ${attr} aria-label="Remove ${nm(id)}">×</button></span>`;
+  const pick = (k, label, list) => `<select class="prAdd" data-k="${k}" aria-label="${label}" style="margin-top:8px;width:100%"><option value="">+ Add a player</option>${list.map(m => `<option value="${esc(m.pid)}">${esc(shortName(m))}</option>`).join('')}</select>`;
+  const free = act.filter(m => !inSet.has(m.pid));
+  return `<section class="card">${head}
+    ${sub('Keep together')}${D.sets.map((s, i) => `<div style="padding:10px 0;border-bottom:1px solid var(--line)"><div class="row" style="gap:6px">${s.ids.map(id => chip(id, `data-prrm="${i}" data-id="${esc(id)}"`)).join('') || '<span class="small muted">New set: add two or more players</span>'}</div>
+      ${pick(i, `Add a player to set ${i + 1}`, free)}<button class="linkbtn danger" data-prdel="${i}" style="margin:8px 0 0">Remove this set</button></div>`).join('')}
+    <button class="btn ghost" id="prNew" style="margin-top:10px">Add a set</button>
+    ${sub('Always in the first group')}<div class="row" style="gap:6px">${D.first.map(id => chip(id, `data-prrm="first" data-id="${esc(id)}"`)).join('') || '<span class="small muted">Nobody yet.</span>'}</div>
+    ${pick('first', 'Add a player to the first group', act.filter(m => !D.first.includes(m.pid)))}
+    <div class="row" style="margin-top:14px"><button class="btn" id="prSave">Save rules</button><button class="btn ghost" id="prCancel">Cancel</button>
+      <label class="linkbtn" style="margin:0">Load from a file<input type="file" id="prFile" accept=".json,application/json" hidden></label></div>${msg}</section>`;
+}
+document.addEventListener('change', async e => {
+  const t = e.target, D = S.edit.prules; if (!D || !isAdmin()) return;
+  if (t.classList.contains('prAdd') && t.value){ const list = t.dataset.k === 'first' ? D.first : D.sets[+t.dataset.k]?.ids; if (list && !list.includes(t.value)) list.push(t.value); S.notes.pr = ''; render(); }
+  if (t.id === 'prFile' && t.files[0]){
+    try{ const { rules, missing } = matchRules(JSON.parse(await t.files[0].text()), Object.values(S.members)); S.edit.prules = rules;
+      S.notes.pr = (missing.length ? `Couldn’t match ${missing.join(', ')}. Add them by hand. ` : '') + 'Check the list, then tap Save rules.'; }
+    catch(err){ S.notes.pr = err instanceof SyntaxError ? 'Couldn’t read that file.' : err.message; }
+    render(); }
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b || !isAdmin()) return; const D = S.edit.prules;
+  if (b.id === 'prEdit'){ S.edit.prules = clean(pairRules()); S.notes.pr = ''; render(); return; }
+  if (!D) return;
+  if (b.id === 'prNew') D.sets.push({ ids:[] });
+  else if (b.id === 'prCancel') S.edit.prules = null;
+  else if (b.dataset.prdel != null) D.sets.splice(+b.dataset.prdel, 1);
+  else if (b.dataset.prrm != null){ const o = b.dataset.prrm === 'first' ? D.first : D.sets[+b.dataset.prrm].ids; o.splice(o.indexOf(b.dataset.id), 1); }
+  else if (b.id === 'prSave'){
+    if (D.sets.some(s => s.ids.length === 1)){ S.notes.pr = 'A set needs at least two players. Add someone or remove the set.'; render(); return; }
+    const v = cleanRules(D); say('prMsg', 'Saving…');
+    try{ await save('settings/pairing', v); S.pairRules = v; S.edit.prules = null; S.notes.pr = 'Rules saved.'; }catch(err){ S.notes.pr = noWrite; }
+    render(); return;
+  } else return;
+  S.notes.pr = ''; render();
+});
+
 /* ---- Leaders: pairings ---- */
 V.pairings = date => {
   if (!leadOn(date)) return `<main><p class="muted">Leaders only.</p></main>`;
   const r = S.rounds[date]; if (!r) return `<main>${back('#schedule','Schedule')}<p class="muted">Round not found.</p></main>`;
   watchRound(date);
+  // wait for the saved pairings: starting a blank draft before they arrive would hide them, and saving it would erase them
+  if (watched[date] && S.pair[date] === undefined) return `<main>${rback(date)}<div class="pagehead"><h1>Pairings</h1></div><p class="muted">Loading…</p></main>`;
   const L = lineup(r), times = teeTimes(r);
   const saved = S.pair[date];
   const P = S.edit.pair && S.edit.pairDate === date ? S.edit.pair : (saved ? clean(saved) : { status:'draft', groups: times.map(t => ({ time:t, ids:[] })) });
   S.edit.pair = P; S.edit.pairDate = date;
   const placed = new Set(P.groups.flatMap(g => g.ids)), unplaced = L.filter(x => !placed.has(x.id));
+  const warn = checkPairs(P.groups.map(g => g.ids), L, pairRules(), nameOf);
   const sel = (id, gi) => `<select class="pmove" data-id="${esc(id)}" aria-label="Group for ${esc(nameOf(id))}"><option value="-1">—</option>${P.groups.map((g,i) => `<option value="${i}"${i===gi?' selected':''}>G${i+1} · ${fmtTime(g.time)}</option>`).join('')}</select>`;
   return `<main>${rback(date)}<div class="pagehead"><h1>Pairings</h1><span class="pill ${saved?.status==='published'?'good':'neutral'}">${saved?.status==='published'?'Published':'Draft'}</span></div>
     <div class="muted">${fmtDay(date)} · ${esc(r.courseName)} · ${L.length} players · ${P.groups.length} tee times</div>
     <div class="row"><button class="btn ghost" id="pAuto">Auto-pair</button><button class="btn ghost" id="pClear">Clear</button><button class="btn ghost" id="pAddTime">Add tee time</button></div>
+    <div class="small" id="pAutoMsg" role="status"></div>
+    ${rulesCard()}
+    ${warn.length ? `<div class="banner" id="pWarn" role="alert"><b>Check these before you publish</b>${warn.map(w => `<div class="small" style="margin-top:4px">${esc(w)}</div>`).join('')}</div>` : ''}
     ${unplaced.length ? card(`Not placed · ${unplaced.length}`, unplaced.map(x => `<div class="li" style="grid-template-columns:1fr auto"><div>${esc(x.name)}</div>${sel(x.id,-1)}</div>`).join('')) : ''}
     ${P.groups.map((g,i) => `<section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">${fmtTime(g.time)} · Group ${i+1}</h2><span class="small ${g.ids.length>4?'down':'muted'}">${g.ids.length}/4</span></div>
       ${g.ids.map(id => `<div class="li" style="grid-template-columns:1fr auto"><div>${esc(nameOf(id))}</div>${sel(id,i)}</div>`).join('') || '<p class="muted small">Empty</p>'}</section>`).join('')}
@@ -1081,16 +1143,13 @@ document.addEventListener('click', async e => {
       say('pMsg', S.pair[S.edit.pairDate] ? 'Cleared here. Tap Save draft (or Republish) to clear it for everyone.' : 'Cleared.'); return; }
     case 'pAddTime': { const last = P.groups[P.groups.length-1]?.time || S.rounds[S.edit.pairDate].firstTee; let [h,m] = last.split(':').map(Number); m += S.rounds[S.edit.pairDate].interval || 8; h += Math.floor(m/60); m %= 60;
       P.groups.push({ time:`${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}`, ids:[] }); render(); return; }
-    case 'pAuto': { const L = lineup(S.rounds[S.edit.pairDate]);
-      // keep each guest with the member who brought them; fill groups of 4 in random order
-      const units = []; L.filter(x => !x.guest).forEach(x => units.push([x.id, ...L.filter(g => g.guest && g.host === x.id).map(g => g.id)]));
-      L.filter(g => g.guest && !L.some(x => x.id === g.host)).forEach(g => units.push([g.id]));
-      units.sort(() => Math.random() - .5);
-      // one group per 4 players, timed from the first tee at the round's interval (never repeating a time)
-      const r = S.rounds[S.edit.pairDate], n = Math.max(1, Math.ceil(L.length / 4));
-      P.groups = teeTimes(r, n).map(t => ({ time:t, ids:[] }));
-      units.sort((a,b) => b.length - a.length).forEach(u => { const g = P.groups.slice(0, n).sort((a,b) => a.ids.length - b.ids.length).find(x => x.ids.length + u.length <= 4) || P.groups.slice(0,n).sort((a,b) => a.ids.length - b.ids.length)[0]; g.ids.push(...u); });
-      render(); return; }
+    case 'pAuto': { const r = S.rounds[S.edit.pairDate], L = lineup(r);
+      if (S.pairRules === undefined){ say('pAutoMsg', S.pairRulesErr ? 'The pairing rules couldn’t load, so Auto-pair is off. Check your connection and reopen the app.' : 'Still loading the pairing rules. Try again in a second.'); return; }
+      // first-group players, then sets with their guests, then everyone else at random (pairing.js)
+      const G = autoPair(L, pairRules(), { maxGroups: +r.groups || 6 }), need = Math.max(1, Math.ceil(L.length / 4));
+      // timed from the first tee at the round's interval (never repeating a time)
+      P.groups = teeTimes(r, G.length).map((t, i) => ({ time:t, ids:G[i] }));
+      render(); say('pAutoMsg', (S.edit.prules ? 'Used the saved rules, not the changes you haven’t saved yet. ' : '') + (G.length > need ? `Used ${G.length} tee times instead of ${need} to keep everyone together.` : '')); return; }
     case 'pSave': case 'pPub': case 'pUnpub': {
       const status = b.id === 'pPub' ? 'published' : b.id === 'pUnpub' ? 'draft' : (S.pair[b.dataset.date]?.status === 'published' ? 'published' : 'draft');
       if (b.id === 'pPub' && P.groups.some(g => g.ids.length > 4) && !await ask('A group has more than 4 players. Publish anyway?')) return;
@@ -2348,7 +2407,7 @@ document.addEventListener('click', async e => {
 const TABS = [['home','Home','M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],['members','Members','M16 11a4 4 0 1 0-8 0 4 4 0 0 0 8 0zM4 21a8 8 0 0 1 16 0'],['schedule','Schedule','M4 5h16v15H4zM4 9h16M8 3v4M16 3v4'],['me','Me','M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-8 9a8 8 0 0 1 16 0'],['admin','Admin','M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm8-3 2-1-2-4-2 .5-1.5-1.2L16 4h-4l-.5 2.3L10 7.5 8 7 6 11l2 1-.2 1.5L6 15l2 4 2-.5 1.5 1.2.5 2.3h4l.5-2.3 1.5-1.2 2 .5 2-4-2-1.5z']];
 const TAB_OF = { try:'home', activity:'admin', binvite:'admin', member:'members', course:'home', courses:'home', tees:'home', round:'schedule', signup:'schedule', manage:'schedule', pairings:'schedule', roundedit:'schedule', past:'schedule', side:'schedule', sround:'schedule', standings:'home', pmonth:'home', indexes:'admin', score:'schedule', live:'schedule', finalize:'schedule', report:'schedule', payments:'admin', gc:'admin', import:'admin', history:'admin', archive:'admin' };
 function route(){ const h = location.hash.slice(1) || 'home'; const [v, ...rest] = h.split('/'); S.view = V[v] ? v : 'home'; S.arg = decodeURIComponent(rest.join('/')); }
-window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
+window.addEventListener('hashchange', () => { route(); S.notes = {}; S.edit.courseForm = false; S.edit.cTees = null; S.edit.tee = null; if (S.view !== 'history') S.audit = null; S.edit.games = null; S.edit.addGuest = false; S.edit.pair = null; S.edit.prules = null; S.edit.hole = null; S.edit.draft = null; S.edit.scoreAs = null; S.edit.sHole = null; S.edit.sDraft = null; S.edit.sGuest = false; S.edit.sMem = false; S.edit.sideNew = false; S.edit.mEdit = null; S.edit.mSel = null; if (S.view !== 'sround') S.edit.sTab = null; render(); window.scrollTo(0,0); });
 let rendering = false;
 function render(){
   if (!S.user || rendering) return;
